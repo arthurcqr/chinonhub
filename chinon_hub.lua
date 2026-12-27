@@ -1,5 +1,6 @@
 -- language: Lua, file: chinon_hub.lua, target: Roblox executores (Xeno, Velocity, Solara, Potassium, Wave, Delta, Arceus)
--- CHINON HUB v5 — boot banner, game detection, i18n PT/EN/ES, Velocity-safe hook, FS fallback, kill, save/load/autoload.
+-- CHINON HUB v5.1 — arquivo completo, sintaxe Luau estrita (sem ternário ?:, sem new).
+-- Boot banner, game detection, i18n PT/EN/ES, Velocity-safe hook, FS fallback, kill, save/load/autoload.
 
 local Players    = game:GetService("Players")
 local RS         = game:GetService("ReplicatedStorage")
@@ -22,7 +23,7 @@ local function IdentifyExec()
     return "Unknown"
 end
 local EXEC_NAME = IdentifyExec()
-local EXEC_LOW  = EXEC_NAME:lower()
+local EXEC_LOW  = string.lower(EXEC_NAME)
 
 local Cap = {
     hooksignal      = type(hooksignal) == "function",
@@ -65,7 +66,8 @@ end)
 -- ============================================================
 local function PrintBanner(loaded, errMsg)
     local line = string.rep("=", 45)
-    local status = loaded and "Successfull" or ("Error: " .. tostring(errMsg or "unknown"))
+    local status
+    if loaded then status = "Successfull" else status = "Error: " .. tostring(errMsg or "unknown") end
     print(table.concat({
         "",
         line,
@@ -176,7 +178,8 @@ local function Serialize()
         toggleMinEnabled=State.toggleMinEnabled, toggleKey=State.toggleKey,
         toggleBtnPos=State.toggleBtnPos, lang=State.lang }
     local ok, enc = pcall(HttpSvc.JSONEncode, HttpSvc, d)
-    return ok and enc or nil
+    if ok then return enc end
+    return nil
 end
 
 local function ApplyLoaded(data)
@@ -197,12 +200,13 @@ local function ApplyLoaded(data)
 end
 
 local function SaveCfg()
-    local j = Serialize(); if not j then return false end
+    local j = Serialize()
+    if not j then return false end
     if not FS_OK then
         if Cap.setclipboard then pcall(setclipboard, j) end
         return false
     end
-    return pcall(writefile, CONFIG_FILE, j) and true or false
+    return pcall(writefile, CONFIG_FILE, j)
 end
 
 local function LoadCfg()
@@ -217,23 +221,37 @@ local function LoadCfg()
         return false
     end
     if not isfile(CONFIG_FILE) then return false end
-    local ok, j = pcall(readfile, CONFIG_FILE); if not ok then return false end
+    local ok, j = pcall(readfile, CONFIG_FILE)
+    if not ok then return false end
     local ok2, d = pcall(HttpSvc.JSONDecode, HttpSvc, j)
-    return ok2 and ApplyLoaded(d) or false
+    if ok2 then return ApplyLoaded(d) end
+    return false
 end
 
 local function SetAuto(on)
-    local j = HttpSvc:JSONEncode({ version=VERSION, autoload=on and true or false })
+    local j = HttpSvc:JSONEncode({ version=VERSION, autoload=(on == true) })
     if FS_OK then pcall(writefile, AUTOLOAD_FILE, j) end
 end
+
 local function GetAuto()
     if not FS_OK or not isfile(AUTOLOAD_FILE) then return false end
-    local ok, j = pcall(readfile, AUTOLOAD_FILE); if not ok then return false end
+    local ok, j = pcall(readfile, AUTOLOAD_FILE)
+    if not ok then return false end
     local ok2, d = pcall(HttpSvc.JSONDecode, HttpSvc, j)
-    return ok2 and type(d) == "table" and d.autoload == true
+    if ok2 and type(d) == "table" and d.autoload == true then return true end
+    return false
 end
-local function DelAuto() if FS_OK and isfile(AUTOLOAD_FILE) then pcall(delfile or writefile, AUTOLOAD_FILE, "") end end
-local function DelSave() if FS_OK and isfile(CONFIG_FILE) then pcall(delfile or writefile, CONFIG_FILE, "") end end
+
+local function DelAuto()
+    if FS_OK and isfile(AUTOLOAD_FILE) then
+        if Cap.delfile then pcall(delfile, AUTOLOAD_FILE) else pcall(writefile, AUTOLOAD_FILE, "") end
+    end
+end
+local function DelSave()
+    if FS_OK and isfile(CONFIG_FILE) then
+        if Cap.delfile then pcall(delfile, CONFIG_FILE) else pcall(writefile, CONFIG_FILE, "") end
+    end
+end
 
 -- ============================================================
 -- HOOK
@@ -257,12 +275,16 @@ local function ProcessPayload(payload)
     return payload
 end
 
-local skipHooksignal = EXEC_LOW:find("velocity") ~= nil
+local skipHooksignal = string.find(EXEC_LOW, "velocity") ~= nil
 if not skipHooksignal and Cap.hooksignal then
     local ok = pcall(function()
         hooksignal(CombatFx.OnClientEvent, function(...)
             local a = {...}
-            for i=1,#a do if type(a[i])=="table" and a[i].amount~=nil then a[i]=ProcessPayload(a[i]) end end
+            for i = 1, #a do
+                if type(a[i]) == "table" and a[i].amount ~= nil then
+                    a[i] = ProcessPayload(a[i])
+                end
+            end
             return unpack(a)
         end)
     end)
@@ -276,7 +298,11 @@ if hookMode == "passive" and Cap.getconnections and Cap.hookfunction then
                 local orig = c.Function
                 local wrapped = function(...)
                     local a = {...}
-                    for i=1,#a do if type(a[i])=="table" and a[i].amount~=nil then a[i]=ProcessPayload(a[i]) end end
+                    for i = 1, #a do
+                        if type(a[i]) == "table" and a[i].amount ~= nil then
+                            a[i] = ProcessPayload(a[i])
+                        end
+                    end
                     return orig(unpack(a))
                 end
                 hookfunction(orig, wrapped)
@@ -288,13 +314,15 @@ if hookMode == "passive" and Cap.getconnections and Cap.hookfunction then
 end
 
 local recConn = CombatFx.OnClientEvent:Connect(function(payload)
-    if type(payload)=="table" and payload.amount~=nil and hookMode=="passive" then ProcessPayload(payload) end
+    if type(payload) == "table" and payload.amount ~= nil and hookMode == "passive" then
+        ProcessPayload(payload)
+    end
 end)
 table.insert(connections, recConn)
 _G._ChinonHookMode = hookMode
 
 -- ============================================================
--- TEMA + UI HELPERS
+-- THEME + HELPERS
 -- ============================================================
 local Theme = {
     bg=Color3.fromRGB(14,14,16), panel=Color3.fromRGB(20,20,23), panel2=Color3.fromRGB(26,26,30),
@@ -304,113 +332,153 @@ local Theme = {
     accentDim=Color3.fromRGB(120,24,28), green=Color3.fromRGB(38,180,100),
     red=Color3.fromRGB(200,50,55), chip=Color3.fromRGB(36,36,42),
 }
-local function New(i,p,par) local o=Instance.new(i); for k,v in pairs(p or {}) do o[k]=v end; if par then o.Parent=par end; return o end
-local function Corner(o,r) return New("UICorner",{CornerRadius=UDim.new(0,r or 8)},o) end
-local function Stroke(o,c,t) return New("UIStroke",{Color=c or Theme.cardStroke,Thickness=t or 1,ApplyStrokeMode=Enum.ApplyStrokeMode.Border},o) end
-local function Pad(o,p) return New("UIPadding",{PaddingTop=UDim.new(0,p),PaddingBottom=UDim.new(0,p),PaddingLeft=UDim.new(0,p),PaddingRight=UDim.new(0,p)},o) end
 
-local Gui = New("ScreenGui",{Name="ChinonHub",ResetOnSpawn=false,ZIndexBehavior=Enum.ZIndexBehavior.Sibling,IgnoreGuiInset=true},LP:WaitForChild("PlayerGui"))
+local function New(i, p, par)
+    local o = Instance.new(i)
+    for k, v in pairs(p or {}) do o[k] = v end
+    if par then o.Parent = par end
+    return o
+end
+local function Corner(o, r) return New("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
+local function Stroke(o, c, t) return New("UIStroke", { Color = c or Theme.cardStroke, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o) end
+local function Pad(o, p) return New("UIPadding", { PaddingTop = UDim.new(0, p), PaddingBottom = UDim.new(0, p), PaddingLeft = UDim.new(0, p), PaddingRight = UDim.new(0, p) }, o) end
 
-local W,H = 720,480
-local Main = New("Frame",{Name="Main",Size=UDim2.new(0,W,0,H),Position=UDim2.new(0.5,-W/2,0.5,-H/2),BackgroundColor3=Theme.bg,BorderSizePixel=0,Active=true,Draggable=true},Gui)
+-- ============================================================
+-- GUI
+-- ============================================================
+local Gui = New("ScreenGui", { Name="ChinonHub", ResetOnSpawn=false, ZIndexBehavior=Enum.ZIndexBehavior.Sibling, IgnoreGuiInset=true }, LP:WaitForChild("PlayerGui"))
+
+local W, H = 720, 480
+local Main = New("Frame", { Name="Main", Size=UDim2.new(0,W,0,H), Position=UDim2.new(0.5,-W/2,0.5,-H/2), BackgroundColor3=Theme.bg, BorderSizePixel=0, Active=true, Draggable=true }, Gui)
 Corner(Main,12); Stroke(Main,Color3.fromRGB(40,40,48),1)
 
-local TopBar = New("Frame",{Size=UDim2.new(1,0,0,64),BackgroundTransparency=1,Parent=Main})
-New("Frame",{Size=UDim2.new(1,0,0,1),Position=UDim2.new(0,0,1,-1),BackgroundColor3=Color3.fromRGB(34,34,40),BorderSizePixel=0,Parent=TopBar})
+local TopBar = New("Frame", { Size=UDim2.new(1,0,0,64), BackgroundTransparency=1, Parent=Main })
+New("Frame", { Size=UDim2.new(1,0,0,1), Position=UDim2.new(0,0,1,-1), BackgroundColor3=Color3.fromRGB(34,34,40), BorderSizePixel=0, Parent=TopBar })
 
-local LogoBox = New("Frame",{Size=UDim2.new(0,46,0,46),Position=UDim2.new(0,14,0,9),BackgroundColor3=Color3.fromRGB(34,12,14),BorderSizePixel=0,Parent=TopBar})
+local LogoBox = New("Frame", { Size=UDim2.new(0,46,0,46), Position=UDim2.new(0,14,0,9), BackgroundColor3=Color3.fromRGB(34,12,14), BorderSizePixel=0, Parent=TopBar })
 Corner(LogoBox,10); Stroke(LogoBox,Theme.accent,1.5)
-New("TextLabel",{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1,Text="C",TextColor3=Theme.accent,Font=Enum.Font.GothamBlack,TextSize=26,Parent=LogoBox})
+New("TextLabel", { Size=UDim2.new(1,0,1,0), BackgroundTransparency=1, Text="C", TextColor3=Theme.accent, Font=Enum.Font.GothamBlack, TextSize=26, Parent=LogoBox })
 
-New("TextLabel",{Size=UDim2.new(0,300,0,26),Position=UDim2.new(0.5,-150,0,12),BackgroundTransparency=1,Text=T("title"),TextColor3=Theme.text,Font=Enum.Font.GothamBlack,TextSize=22,Parent=TopBar})
-New("TextLabel",{Size=UDim2.new(0,300,0,16),Position=UDim2.new(0.5,-150,0,38),BackgroundTransparency=1,Text=T("subtitle").."  ·  "..EXEC_NAME:upper(),TextColor3=Theme.accentDim,Font=Enum.Font.GothamBold,TextSize=11,Parent=TopBar})
+New("TextLabel", { Size=UDim2.new(0,300,0,26), Position=UDim2.new(0.5,-150,0,12), BackgroundTransparency=1, Text=T("title"), TextColor3=Theme.text, Font=Enum.Font.GothamBlack, TextSize=22, Parent=TopBar })
+New("TextLabel", { Size=UDim2.new(0,300,0,16), Position=UDim2.new(0.5,-150,0,38), BackgroundTransparency=1, Text=T("subtitle").."  ·  "..string.upper(EXEC_NAME), TextColor3=Theme.accentDim, Font=Enum.Font.GothamBold, TextSize=11, Parent=TopBar })
 
-local MinBtn = New("TextButton",{Size=UDim2.new(0,34,0,34),Position=UDim2.new(1,-84,0,15),BackgroundColor3=Theme.chip,Text="—",TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=16,AutoButtonColor=false,Parent=TopBar})
+local MinBtn = New("TextButton", { Size=UDim2.new(0,34,0,34), Position=UDim2.new(1,-84,0,15), BackgroundColor3=Theme.chip, Text="—", TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=16, AutoButtonColor=false, Parent=TopBar })
 Corner(MinBtn,8); Stroke(MinBtn,Theme.cardStroke,1)
-local CloseBtn = New("TextButton",{Size=UDim2.new(0,34,0,34),Position=UDim2.new(1,-44,0,15),BackgroundColor3=Theme.accentDim,Text="×",TextColor3=Theme.text,Font=Enum.Font.GothamBlack,TextSize=18,AutoButtonColor=false,Parent=TopBar})
+local CloseBtn = New("TextButton", { Size=UDim2.new(0,34,0,34), Position=UDim2.new(1,-44,0,15), BackgroundColor3=Theme.accentDim, Text="×", TextColor3=Theme.text, Font=Enum.Font.GothamBlack, TextSize=18, AutoButtonColor=false, Parent=TopBar })
 Corner(CloseBtn,8); Stroke(CloseBtn,Theme.accent,1)
 
-local Sidebar = New("Frame",{Size=UDim2.new(0,170,1,-64),Position=UDim2.new(0,0,0,64),BackgroundColor3=Theme.panel,BorderSizePixel=0,Parent=Main})
-New("Frame",{Size=UDim2.new(0,1,1,0),Position=UDim2.new(1,-1,0,0),BackgroundColor3=Color3.fromRGB(34,34,40),BorderSizePixel=0,Parent=Sidebar})
+local Sidebar = New("Frame", { Size=UDim2.new(0,170,1,-64), Position=UDim2.new(0,0,0,64), BackgroundColor3=Theme.panel, BorderSizePixel=0, Parent=Main })
+New("Frame", { Size=UDim2.new(0,1,1,0), Position=UDim2.new(1,-1,0,0), BackgroundColor3=Color3.fromRGB(34,34,40), BorderSizePixel=0, Parent=Sidebar })
 
-local TabList = New("Frame",{Size=UDim2.new(1,-20,1,-20),Position=UDim2.new(0,10,0,10),BackgroundTransparency=1,Parent=Sidebar})
-New("UIListLayout",{Padding=UDim.new(0,4),SortOrder=Enum.SortOrder.LayoutOrder,Parent=TabList})
+local TabList = New("Frame", { Size=UDim2.new(1,-20,1,-20), Position=UDim2.new(0,10,0,10), BackgroundTransparency=1, Parent=Sidebar })
+New("UIListLayout", { Padding=UDim.new(0,4), SortOrder=Enum.SortOrder.LayoutOrder, Parent=TabList })
 
-local Content = New("Frame",{Size=UDim2.new(1,-170,1,-64),Position=UDim2.new(0,170,0,64),BackgroundColor3=Theme.bg,BorderSizePixel=0,Parent=Main})
+local Content = New("Frame", { Size=UDim2.new(1,-170,1,-64), Position=UDim2.new(0,170,0,64), BackgroundColor3=Theme.bg, BorderSizePixel=0, Parent=Main })
 local Pages = {}
 
 local function MakeTab(name, order, builder)
-    local btn = New("TextButton",{Size=UDim2.new(1,0,0,38),BackgroundColor3=Theme.panel2,Text="   "..name,TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=13,AutoButtonColor=false,LayoutOrder=order,Parent=TabList})
+    local btn = New("TextButton", { Size=UDim2.new(1,0,0,38), BackgroundColor3=Theme.panel2, Text="   "..name, TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, AutoButtonColor=false, LayoutOrder=order, Parent=TabList })
     Corner(btn,8)
-    local bar = New("Frame",{Size=UDim2.new(0,3,0,20),Position=UDim2.new(0,4,0.5,-10),BackgroundColor3=Theme.accent,BorderSizePixel=0,Visible=false,Parent=btn})
+    local bar = New("Frame", { Size=UDim2.new(0,3,0,20), Position=UDim2.new(0,4,0.5,-10), BackgroundColor3=Theme.accent, BorderSizePixel=0, Visible=false, Parent=btn })
     Corner(bar,2)
-    local page = New("Frame",{Size=UDim2.new(1,-28,1,-20),Position=UDim2.new(0,14,0,10),BackgroundTransparency=1,Visible=false,Parent=Content})
+    local page = New("Frame", { Size=UDim2.new(1,-28,1,-20), Position=UDim2.new(0,14,0,10), BackgroundTransparency=1, Visible=false, Parent=Content })
     builder(page)
     Pages[name] = { btn=btn, page=page, bar=bar }
     btn.MouseButton1Click:Connect(function()
-        for k,t in pairs(Pages) do
-            t.page.Visible=(k==name); t.bar.Visible=(k==name)
-            t.btn.BackgroundColor3=(k==name) and Color3.fromRGB(38,26,28) or Theme.panel2
-            t.btn.TextColor3=(k==name) and Theme.accent or Theme.text
+        for k, t in pairs(Pages) do
+            local isCur = (k == name)
+            t.page.Visible = isCur
+            t.bar.Visible = isCur
+            if isCur then
+                t.btn.BackgroundColor3 = Color3.fromRGB(38,26,28)
+                t.btn.TextColor3 = Theme.accent
+            else
+                t.btn.BackgroundColor3 = Theme.panel2
+                t.btn.TextColor3 = Theme.text
+            end
         end
     end)
     return btn
 end
 
-local function Card(parent,title,y,h)
-    local c=New("Frame",{Size=UDim2.new(1,0,0,h),Position=UDim2.new(0,0,0,y),BackgroundColor3=Theme.card,BorderSizePixel=0,Parent=parent})
+local function Card(parent, title, y, h)
+    local c = New("Frame", { Size=UDim2.new(1,0,0,h), Position=UDim2.new(0,0,0,y), BackgroundColor3=Theme.card, BorderSizePixel=0, Parent=parent })
     Corner(c,10); Stroke(c,Theme.cardStroke,1)
-    local dot=New("Frame",{Size=UDim2.new(0,6,0,6),Position=UDim2.new(0,14,0,16),BackgroundColor3=Theme.accent,BorderSizePixel=0,Parent=c})
+    local dot = New("Frame", { Size=UDim2.new(0,6,0,6), Position=UDim2.new(0,14,0,16), BackgroundColor3=Theme.accent, BorderSizePixel=0, Parent=c })
     Corner(dot,3)
-    New("TextLabel",{Size=UDim2.new(1,-30,0,16),Position=UDim2.new(0,26,0,10),BackgroundTransparency=1,Text=title,TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.textDim,Font=Enum.Font.GothamBold,TextSize=11,Parent=c})
+    New("TextLabel", { Size=UDim2.new(1,-30,0,16), Position=UDim2.new(0,26,0,10), BackgroundTransparency=1, Text=title, TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.textDim, Font=Enum.Font.GothamBold, TextSize=11, Parent=c })
     return c
 end
-local function Row(parent,y,h)
-    return New("Frame",{Size=UDim2.new(1,-28,0,h or 44),Position=UDim2.new(0,14,0,y),BackgroundTransparency=1,Parent=parent})
+
+local function Row(parent, y, h)
+    return New("Frame", { Size=UDim2.new(1,-28,0,h or 44), Position=UDim2.new(0,14,0,y), BackgroundTransparency=1, Parent=parent })
 end
 
-local function Switch(parent,state,onChange)
-    local track=New("Frame",{Size=UDim2.new(0,40,0,22),BackgroundColor3=state and Theme.accent or Color3.fromRGB(60,60,68),BorderSizePixel=0,Parent=parent})
+local function Switch(parent, state, onChange)
+    local track = New("Frame", { Size=UDim2.new(0,40,0,22), BackgroundColor3=Theme.accent, BorderSizePixel=0, Parent=parent })
+    if not state then track.BackgroundColor3 = Color3.fromRGB(60,60,68) end
     Corner(track,11)
-    local knob=New("Frame",{Size=UDim2.new(0,18,0,18),Position=UDim2.new(0,state and 21 or 2,0,2),BackgroundColor3=Color3.fromRGB(240,240,245),BorderSizePixel=0,Parent=track})
+    local knobPos = UDim2.new(0,2,0,2)
+    if state then knobPos = UDim2.new(0,21,0,2) end
+    local knob = New("Frame", { Size=UDim2.new(0,18,0,18), Position=knobPos, BackgroundColor3=Color3.fromRGB(240,240,245), BorderSizePixel=0, Parent=track })
     Corner(knob,9)
-    local on=state
-    local btn=New("TextButton",{Size=UDim2.new(1,0,1,0),BackgroundTransparency=1,Text="",Parent=track})
+    local on = state
+    local btn = New("TextButton", { Size=UDim2.new(1,0,1,0), BackgroundTransparency=1, Text="", Parent=track })
     local function apply()
-        TweenSvc:Create(track,TweenInfo.new(0.15),{BackgroundColor3=on and Theme.accent or Color3.fromRGB(60,60,68)}):Play()
-        TweenSvc:Create(knob,TweenInfo.new(0.15),{Position=UDim2.new(0,on and 21 or 2,0,2)}):Play()
+        local col
+        if on then col = Theme.accent else col = Color3.fromRGB(60,60,68) end
+        TweenSvc:Create(track, TweenInfo.new(0.15), { BackgroundColor3 = col }):Play()
+        local kp
+        if on then kp = UDim2.new(0,21,0,2) else kp = UDim2.new(0,2,0,2) end
+        TweenSvc:Create(knob, TweenInfo.new(0.15), { Position = kp }):Play()
         if onChange then onChange(on) end
     end
-    btn.MouseButton1Click:Connect(function() on=not on; apply() end)
-    return { track=track, set=function(v) on=v; apply() end, get=function() return on end }
+    btn.MouseButton1Click:Connect(function() on = not on; apply() end)
+    return {
+        track = track,
+        set = function(v) on = v; apply() end,
+        get = function() return on end,
+    }
 end
 
-local function Slider(parent,min,max,value,onChange)
-    local track=New("Frame",{Size=UDim2.new(1,0,0,6),BackgroundColor3=Color3.fromRGB(42,42,50),BorderSizePixel=0,Parent=parent})
+local function Slider(parent, min, max, value, onChange)
+    local track = New("Frame", { Size=UDim2.new(1,0,0,6), BackgroundColor3=Color3.fromRGB(42,42,50), BorderSizePixel=0, Parent=parent })
     Corner(track,3)
-    local fill=New("Frame",{Size=UDim2.new(0,0,1,0),BackgroundColor3=Theme.accent,BorderSizePixel=0,Parent=track})
+    local fill = New("Frame", { Size=UDim2.new(0,0,1,0), BackgroundColor3=Theme.accent, BorderSizePixel=0, Parent=track })
     Corner(fill,3)
-    local knob=New("Frame",{Size=UDim2.new(0,14,0,14),Position=UDim2.new(0,-7,0.5,-7),BackgroundColor3=Color3.fromRGB(245,245,250),BorderSizePixel=0,Parent=track})
+    local knob = New("Frame", { Size=UDim2.new(0,14,0,14), Position=UDim2.new(0,-7,0.5,-7), BackgroundColor3=Color3.fromRGB(245,245,250), BorderSizePixel=0, Parent=track })
     Corner(knob,7)
-    local val=value
-    local function paint() local a=math.clamp((val-min)/(max-min),0,1); fill.Size=UDim2.new(a,0,1,0); knob.Position=UDim2.new(a,-7,0.5,-7) end
+    local val = value
+    local function paint()
+        local a = math.clamp((val - min) / (max - min), 0, 1)
+        fill.Size = UDim2.new(a,0,1,0)
+        knob.Position = UDim2.new(a,-7,0.5,-7)
+    end
     paint()
-    local drag=false
-    track.InputBegan:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then drag=true end end)
-    UIS.InputEnded:Connect(function(i) if i.UserInputType==Enum.UserInputType.MouseButton1 then drag=false end end)
+    local drag = false
+    track.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then drag = true end
+    end)
+    UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then drag = false end
+    end)
     UIS.InputChanged:Connect(function(i)
-        if drag and i.UserInputType==Enum.UserInputType.MouseMovement then
-            local rel=i.Position.X-track.AbsolutePosition.X
-            local a=math.clamp(rel/track.AbsoluteSize.X,0,1)
-            val=min+a*(max-min); paint()
+        if drag and i.UserInputType == Enum.UserInputType.MouseMovement then
+            local rel = i.Position.X - track.AbsolutePosition.X
+            local a = math.clamp(rel / track.AbsoluteSize.X, 0, 1)
+            val = min + a * (max - min)
+            paint()
             if onChange then onChange(val) end
         end
     end)
-    return { set=function(v) val=math.clamp(tonumber(v) or val,min,max); paint() end, get=function() return val end }
+    return {
+        set = function(v) val = math.clamp(tonumber(v) or val, min, max); paint() end,
+        get = function() return val end,
+    }
 end
 
-local function Btn(parent,text,x,y,w,color,onClick)
-    local b=New("TextButton",{Size=UDim2.new(0,w,0,30),Position=UDim2.new(0,x,0,y),BackgroundColor3=color or Theme.chip,Text=text,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=12,AutoButtonColor=false,Parent=parent})
+local function Btn(parent, text, x, y, w, color, onClick)
+    local b = New("TextButton", { Size=UDim2.new(0,w,0,30), Position=UDim2.new(0,x,0,y), BackgroundColor3=color or Theme.chip, Text=text, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=12, AutoButtonColor=false, Parent=parent })
     Corner(b,7); Stroke(b,Color3.fromRGB(52,52,60),1)
     b.MouseButton1Click:Connect(onClick)
     return b
@@ -418,7 +486,7 @@ end
 
 local damageSliderRef, multBoxRef, toggleRef, ovBoxRef
 local minToggleSwitchRef, keyBindBtnRef, autoSwitchRef, histFrameRef
-local gameNameLbl, gameIdLbl, gameCreatorLbl
+local gameIdLbl, gameNameLbl, gameCreatorLbl
 local langBtns = {}
 
 -- ============================================================
@@ -426,52 +494,54 @@ local langBtns = {}
 -- ============================================================
 MakeTab(T("tabs.combat"), 1, function(page)
     local c1 = Card(page, T("target"), 0, 96)
-    New("TextLabel",{Size=UDim2.new(0,220,0,18),Position=UDim2.new(0,16,0,34),BackgroundTransparency=1,Text=T("id")..": —",TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.Gotham,TextSize=13,Parent=c1,Name="IdLbl"})
-    New("TextLabel",{Size=UDim2.new(0,220,0,18),Position=UDim2.new(0,16,0,52),BackgroundTransparency=1,Text=T("name")..": —",TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.Gotham,TextSize=13,Parent=c1,Name="NameLbl"})
-    New("TextLabel",{Size=UDim2.new(0,220,0,18),Position=UDim2.new(0,16,0,70),BackgroundTransparency=1,Text=T("hp")..": —",TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.Gotham,TextSize=13,Parent=c1,Name="HpLbl"})
+    New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,34), BackgroundTransparency=1, Text=T("id")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1, Name="IdLbl" })
+    New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,52), BackgroundTransparency=1, Text=T("name")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1, Name="NameLbl" })
+    New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,70), BackgroundTransparency=1, Text=T("hp")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1, Name="HpLbl" })
 
     local c2 = Card(page, T("dmg_ctrl"), 108, 190)
     local r1 = Row(c2, 34, 44)
-    New("TextLabel",{Size=UDim2.new(0,200,0,16),Position=UDim2.new(0,0,0,2),BackgroundTransparency=1,Text=T("enable_ov"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=13,Parent=r1})
-    New("TextLabel",{Size=UDim2.new(0,200,0,14),Position=UDim2.new(0,0,0,20),BackgroundTransparency=1,Text=T("enable_ov_desc"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.textMute,Font=Enum.Font.Gotham,TextSize=11,Parent=r1})
-    toggleRef = Switch(r1, State.enabled, function(on) State.enabled=on end)
+    New("TextLabel", { Size=UDim2.new(0,200,0,16), Position=UDim2.new(0,0,0,2), BackgroundTransparency=1, Text=T("enable_ov"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, Parent=r1 })
+    New("TextLabel", { Size=UDim2.new(0,200,0,14), Position=UDim2.new(0,0,0,20), BackgroundTransparency=1, Text=T("enable_ov_desc"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.textMute, Font=Enum.Font.Gotham, TextSize=11, Parent=r1 })
+    toggleRef = Switch(r1, State.enabled, function(on) State.enabled = on end)
     toggleRef.track.Position = UDim2.new(1,-40,0,10)
 
     local r2 = Row(c2, 84, 40)
-    New("TextLabel",{Size=UDim2.new(0,200,0,16),Position=UDim2.new(0,0,0,2),BackgroundTransparency=1,Text=T("mult"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=13,Parent=r2})
-    multBoxRef = New("TextBox",{Size=UDim2.new(0,60,0,24),Position=UDim2.new(1,-60,0,4),BackgroundColor3=Theme.chip,Text=string.format("%.2f",State.damageMult),TextColor3=Theme.text,Font=Enum.Font.Code,TextSize=12,ClearTextOnFocus=false,Parent=r2})
+    New("TextLabel", { Size=UDim2.new(0,200,0,16), Position=UDim2.new(0,0,0,2), BackgroundTransparency=1, Text=T("mult"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, Parent=r2 })
+    multBoxRef = New("TextBox", { Size=UDim2.new(0,60,0,24), Position=UDim2.new(1,-60,0,4), BackgroundColor3=Theme.chip, Text=string.format("%.2f", State.damageMult), TextColor3=Theme.text, Font=Enum.Font.Code, TextSize=12, ClearTextOnFocus=false, Parent=r2 })
     Corner(multBoxRef,6)
     multBoxRef.FocusLost:Connect(function()
-        local v=math.clamp(tonumber(multBoxRef.Text) or State.damageMult, State.sliderMin, State.sliderMax)
-        State.damageMult=v
+        local v = math.clamp(tonumber(multBoxRef.Text) or State.damageMult, State.sliderMin, State.sliderMax)
+        State.damageMult = v
         if damageSliderRef then damageSliderRef.set(v) end
-        multBoxRef.Text=string.format("%.2f",v)
+        multBoxRef.Text = string.format("%.2f", v)
     end)
 
     local sliderRow = Row(c2, 132, 30)
     damageSliderRef = Slider(sliderRow, State.sliderMin, State.sliderMax, State.damageMult, function(v)
-        State.damageMult=v; multBoxRef.Text=string.format("%.2f",v)
+        State.damageMult = v
+        multBoxRef.Text = string.format("%.2f", v)
     end)
 
     local c3 = Card(page, T("fixed_ov"), 310, 82)
-    ovBoxRef = New("TextBox",{Size=UDim2.new(1,-32,0,30),Position=UDim2.new(0,16,0,38),BackgroundColor3=Theme.chip,PlaceholderText=T("fixed_ov_ph"),Text=State.overrideAmt and tostring(State.overrideAmt) or "",TextColor3=Theme.text,PlaceholderColor3=Theme.textMute,Font=Enum.Font.Code,TextSize=12,ClearTextOnFocus=false,Parent=c3})
+    ovBoxRef = New("TextBox", { Size=UDim2.new(1,-32,0,30), Position=UDim2.new(0,16,0,38), BackgroundColor3=Theme.chip, PlaceholderText=T("fixed_ov_ph"), Text=(State.overrideAmt and tostring(State.overrideAmt)) or "", TextColor3=Theme.text, PlaceholderColor3=Theme.textMute, Font=Enum.Font.Code, TextSize=12, ClearTextOnFocus=false, Parent=c3 })
     Corner(ovBoxRef,7)
     ovBoxRef.FocusLost:Connect(function()
-        local v=tonumber(ovBoxRef.Text); State.overrideAmt = v and v or nil
+        local v = tonumber(ovBoxRef.Text)
+        if v then State.overrideAmt = v else State.overrideAmt = nil end
     end)
 end)
 
 -- ============================================================
 -- TAB INTERFACE
 -- ============================================================
-local function GetKeyDisplay() return State.toggleKey:gsub("Enum.KeyCode.","") end
+local function GetKeyDisplay() return string.gsub(State.toggleKey, "Enum.KeyCode.", "") end
 
 MakeTab(T("tabs.interface"), 2, function(page)
     local c1 = Card(page, T("toggle_sec"), 0, 170)
 
     local r1 = Row(c1, 34, 44)
-    New("TextLabel",{Size=UDim2.new(0,260,0,16),Position=UDim2.new(0,0,0,2),BackgroundTransparency=1,Text=T("float_btn"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=13,Parent=r1})
-    New("TextLabel",{Size=UDim2.new(0,260,0,14),Position=UDim2.new(0,0,0,20),BackgroundTransparency=1,Text=T("float_btn_desc"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.textMute,Font=Enum.Font.Gotham,TextSize=11,Parent=r1})
+    New("TextLabel", { Size=UDim2.new(0,260,0,16), Position=UDim2.new(0,0,0,2), BackgroundTransparency=1, Text=T("float_btn"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, Parent=r1 })
+    New("TextLabel", { Size=UDim2.new(0,260,0,14), Position=UDim2.new(0,0,0,20), BackgroundTransparency=1, Text=T("float_btn_desc"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.textMute, Font=Enum.Font.Gotham, TextSize=11, Parent=r1 })
     minToggleSwitchRef = Switch(r1, State.toggleMinEnabled, function(on)
         State.toggleMinEnabled = on
         if _G._ChinonHub_UpdateFloating then _G._ChinonHub_UpdateFloating() end
@@ -479,14 +549,15 @@ MakeTab(T("tabs.interface"), 2, function(page)
     minToggleSwitchRef.track.Position = UDim2.new(1,-40,0,10)
 
     local r2 = Row(c1, 88, 44)
-    New("TextLabel",{Size=UDim2.new(0,260,0,16),Position=UDim2.new(0,0,0,2),BackgroundTransparency=1,Text=T("keybind"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=13,Parent=r2})
-    New("TextLabel",{Size=UDim2.new(0,260,0,14),Position=UDim2.new(0,0,0,20),BackgroundTransparency=1,Text=T("keybind_desc"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.textMute,Font=Enum.Font.Gotham,TextSize=11,Parent=r2})
-    keyBindBtnRef = New("TextButton",{Size=UDim2.new(0,90,0,28),Position=UDim2.new(1,-90,0,8),BackgroundColor3=Theme.chip,Text=GetKeyDisplay(),TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=12,AutoButtonColor=false,Parent=r2})
+    New("TextLabel", { Size=UDim2.new(0,260,0,16), Position=UDim2.new(0,0,0,2), BackgroundTransparency=1, Text=T("keybind"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, Parent=r2 })
+    New("TextLabel", { Size=UDim2.new(0,260,0,14), Position=UDim2.new(0,0,0,20), BackgroundTransparency=1, Text=T("keybind_desc"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.textMute, Font=Enum.Font.Gotham, TextSize=11, Parent=r2 })
+    keyBindBtnRef = New("TextButton", { Size=UDim2.new(0,90,0,28), Position=UDim2.new(1,-90,0,8), BackgroundColor3=Theme.chip, Text=GetKeyDisplay(), TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=12, AutoButtonColor=false, Parent=r2 })
     Corner(keyBindBtnRef,6); Stroke(keyBindBtnRef,Theme.accent,1)
 
     local listening = false
     keyBindBtnRef.MouseButton1Click:Connect(function()
-        listening = true; keyBindBtnRef.Text = "..."
+        listening = true
+        keyBindBtnRef.Text = "..."
     end)
     UIS.InputBegan:Connect(function(input, gp)
         if not listening then return end
@@ -497,19 +568,19 @@ MakeTab(T("tabs.interface"), 2, function(page)
         end
     end)
 
-    -- Card: jogo atual
     local c2 = Card(page, T("game_sec"), 182, 96)
-    gameIdLbl = New("TextLabel",{Size=UDim2.new(1,-28,0,18),Position=UDim2.new(0,14,0,34),BackgroundTransparency=1,Text="PlaceID: "..tostring(GameInfo.placeId),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.Code,TextSize=12,Parent=c2})
-    gameNameLbl = New("TextLabel",{Size=UDim2.new(1,-28,0,18),Position=UDim2.new(0,14,0,52),BackgroundTransparency=1,Text="PlaceName: "..tostring(GameInfo.name),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.Code,TextSize=12,Parent=c2})
-    gameCreatorLbl = New("TextLabel",{Size=UDim2.new(1,-28,0,18),Position=UDim2.new(0,14,0,70),BackgroundTransparency=1,Text="Creator: "..tostring(GameInfo.creator),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.textDim,Font=Enum.Font.Code,TextSize=12,Parent=c2})
+    gameIdLbl = New("TextLabel", { Size=UDim2.new(1,-28,0,18), Position=UDim2.new(0,14,0,34), BackgroundTransparency=1, Text="PlaceID: "..tostring(GameInfo.placeId), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Code, TextSize=12, Parent=c2 })
+    gameNameLbl = New("TextLabel", { Size=UDim2.new(1,-28,0,18), Position=UDim2.new(0,14,0,52), BackgroundTransparency=1, Text="PlaceName: "..tostring(GameInfo.name), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Code, TextSize=12, Parent=c2 })
+    gameCreatorLbl = New("TextLabel", { Size=UDim2.new(1,-28,0,18), Position=UDim2.new(0,14,0,70), BackgroundTransparency=1, Text="Creator: "..tostring(GameInfo.creator), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.textDim, Font=Enum.Font.Code, TextSize=12, Parent=c2 })
 
-    -- Card: idioma
     local c3 = Card(page, T("lang_sec"), 290, 96)
     local langs = { {code="pt", label=T("lang_pt")}, {code="en", label=T("lang_en")}, {code="es", label=T("lang_es")} }
     for i, L in ipairs(langs) do
-        local b = Btn(c3, L.label, 14 + (i-1)*110, 42, 100, (State.lang==L.code) and Theme.accent or Theme.chip, function()
-            State.lang = L.code; Lang = L.code
-            -- recria labels dinamicamente (simplificado: avisa pra reiniciar via Kill + rerun)
+        local col
+        if State.lang == L.code then col = Theme.accent else col = Theme.chip end
+        local b = Btn(c3, L.label, 14 + (i-1)*110, 42, 100, col, function()
+            State.lang = L.code
+            Lang = L.code
             print("[CHINON HUB] lang -> " .. L.code .. " (re-execute para aplicar nos labels)")
         end)
         langBtns[L.code] = b
@@ -522,8 +593,8 @@ end)
 MakeTab(T("tabs.save"), 3, function(page)
     local c = Card(page, T("persist_sec"), 0, 170)
     local r1 = Row(c, 34, 44)
-    New("TextLabel",{Size=UDim2.new(0,260,0,16),Position=UDim2.new(0,0,0,2),BackgroundTransparency=1,Text=T("autoload"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.text,Font=Enum.Font.GothamBold,TextSize=13,Parent=r1})
-    New("TextLabel",{Size=UDim2.new(0,260,0,14),Position=UDim2.new(0,0,0,20),BackgroundTransparency=1,Text=T("autoload_desc"),TextXAlignment=Enum.TextXAlignment.Left,TextColor3=Theme.textMute,Font=Enum.Font.Gotham,TextSize=11,Parent=r1})
+    New("TextLabel", { Size=UDim2.new(0,260,0,16), Position=UDim2.new(0,0,0,2), BackgroundTransparency=1, Text=T("autoload"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, Parent=r1 })
+    New("TextLabel", { Size=UDim2.new(0,260,0,14), Position=UDim2.new(0,0,0,20), BackgroundTransparency=1, Text=T("autoload_desc"), TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.textMute, Font=Enum.Font.Gotham, TextSize=11, Parent=r1 })
     autoSwitchRef = Switch(r1, GetAuto(), function(on) SetAuto(on) end)
     autoSwitchRef.track.Position = UDim2.new(1,-40,0,10)
 
@@ -531,7 +602,8 @@ MakeTab(T("tabs.save"), 3, function(page)
     Btn(c, T("load_now"), 136, 100, 110, Color3.fromRGB(40,90,120), function() LoadCfg() end)
     Btn(c, T("del_save"), 256, 100, 100, Theme.red, function() DelSave() end)
     Btn(c, T("del_auto"), 366, 100, 120, Theme.red, function()
-        DelAuto(); if autoSwitchRef then autoSwitchRef.set(false) end
+        DelAuto()
+        if autoSwitchRef then autoSwitchRef.set(false) end
     end)
 end)
 
@@ -540,17 +612,17 @@ end)
 -- ============================================================
 MakeTab(T("tabs.history"), 4, function(page)
     local c = Card(page, T("history_sec"), 0, 380)
-    histFrameRef = New("ScrollingFrame",{Size=UDim2.new(1,-28,1,-48),Position=UDim2.new(0,14,0,34),BackgroundColor3=Color3.fromRGB(18,18,21),BorderSizePixel=0,ScrollBarThickness=4,CanvasSize=UDim2.new(0,0,0,0),AutomaticCanvasSize=Enum.AutomaticSize.Y,Parent=c})
+    histFrameRef = New("ScrollingFrame", { Size=UDim2.new(1,-28,1,-48), Position=UDim2.new(0,14,0,34), BackgroundColor3=Color3.fromRGB(18,18,21), BorderSizePixel=0, ScrollBarThickness=4, CanvasSize=UDim2.new(0,0,0,0), AutomaticCanvasSize=Enum.AutomaticSize.Y, Parent=c })
     Corner(histFrameRef,7); Pad(histFrameRef,8)
-    New("UIListLayout",{Padding=UDim.new(0,4),SortOrder=Enum.SortOrder.LayoutOrder,Parent=histFrameRef})
+    New("UIListLayout", { Padding=UDim.new(0,4), SortOrder=Enum.SortOrder.LayoutOrder, Parent=histFrameRef })
 end)
 
 Pages[T("tabs.combat")].btn:MouseButton1Click:Fire()
 
 -- ============================================================
--- FLUTUANTE + HIDE/SHOW
+-- FLOATING + HIDE/SHOW
 -- ============================================================
-local Floating = New("TextButton",{Name="ChinonFloating",Size=UDim2.new(0,120,0,40),Position=UDim2.new(0,State.toggleBtnPos.x,0,State.toggleBtnPos.y),BackgroundColor3=Theme.bg,Text="CHINON",TextColor3=Theme.accent,Font=Enum.Font.GothamBlack,TextSize=13,Visible=false,Active=true,Draggable=true,Parent=Gui})
+local Floating = New("TextButton", { Name="ChinonFloating", Size=UDim2.new(0,120,0,40), Position=UDim2.new(0,State.toggleBtnPos.x,0,State.toggleBtnPos.y), BackgroundColor3=Theme.bg, Text="CHINON", TextColor3=Theme.accent, Font=Enum.Font.GothamBlack, TextSize=13, Visible=false, Active=true, Draggable=true, Parent=Gui })
 Corner(Floating,10); Stroke(Floating,Theme.accent,1.5)
 Floating.DragEnd:Connect(function()
     State.toggleBtnPos.x = math.floor(Floating.AbsolutePosition.X)
@@ -574,7 +646,9 @@ end
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType == Enum.UserInputType.Keyboard then
-        if input.KeyCode.Name == State.toggleKey then SetHidden(not hidden) end
+        if input.KeyCode.Name == State.toggleKey then
+            SetHidden(not hidden)
+        end
     end
 end)
 
@@ -582,14 +656,22 @@ end)
 -- UPDATE UI
 -- ============================================================
 local function UpdateTarget(entry)
-    local info = { id=entry.targetId, name="???", hp=nil, maxHp=nil }
+    local info = { id = entry.targetId, name = "???", hp = nil, maxHp = nil }
     local ent = workspace:FindFirstChild(entry.targetId)
-        or (workspace:FindFirstChild("Entities") and workspace.Entities:FindFirstChild(entry.targetId))
+    if not ent then
+        local ents = workspace:FindFirstChild("Entities")
+        if ents then ent = ents:FindFirstChild(entry.targetId) end
+    end
     if ent then
         local hum = ent:FindFirstChildOfClass("Humanoid")
         info.name = ent:GetAttribute("DisplayName") or ent:GetAttribute("Name") or ent.Name
-        info.hp = hum and hum.Health or ent:GetAttribute("Health")
-        info.maxHp = hum and hum.MaxHealth or ent:GetAttribute("MaxHealth")
+        if hum then
+            info.hp = hum.Health
+            info.maxHp = hum.MaxHealth
+        else
+            info.hp = ent:GetAttribute("Health")
+            info.maxHp = ent:GetAttribute("MaxHealth")
+        end
     end
     local c1 = Pages[T("tabs.combat")].page:FindFirstChild(T("target"), true)
     if not c1 then return end
@@ -599,25 +681,38 @@ local function UpdateTarget(entry)
     if idLbl then idLbl.Text = T("id")..": "..tostring(info.id or "—") end
     if nameLbl then nameLbl.Text = T("name")..": "..tostring(info.name or "—") end
     if hpLbl then
-        hpLbl.Text = info.hp and string.format("%s: %.0f / %.0f", T("hp"), info.hp, info.maxHp or 0) or (T("hp")..": —")
+        if info.hp then
+            hpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), info.hp, info.maxHp or 0)
+        else
+            hpLbl.Text = T("hp")..": —"
+        end
     end
 end
 
 local function PushHistory(entry)
     if not histFrameRef then return end
-    New("TextLabel",{Size=UDim2.new(1,0,0,18),BackgroundTransparency=1,Text=string.format("[%s] %s → %s | %s | %s → %s", entry.skill or "?", tostring(entry.sourceId or "?"), tostring(entry.targetId or "?"), entry.element or "?", tostring(entry.original), tostring(entry.applied)),TextColor3=Theme.textDim,Font=Enum.Font.Code,TextSize=12,TextXAlignment=Enum.TextXAlignment.Left,Parent=histFrameRef})
+    New("TextLabel", { Size=UDim2.new(1,0,0,18), BackgroundTransparency=1, Text=string.format("[%s] %s → %s | %s | %s → %s", entry.skill or "?", tostring(entry.sourceId or "?"), tostring(entry.targetId or "?"), entry.element or "?", tostring(entry.original), tostring(entry.applied)), TextColor3=Theme.textDim, Font=Enum.Font.Code, TextSize=12, TextXAlignment=Enum.TextXAlignment.Left, Parent=histFrameRef })
     while #histFrameRef:GetChildren() > 21 do
         for _, c in ipairs(histFrameRef:GetChildren()) do
-            if c:IsA("TextLabel") then c:Destroy(); break end
+            if c:IsA("TextLabel") then
+                c:Destroy()
+                break
+            end
         end
     end
 end
 
-_G._ChinonHub_Update = function(entry) UpdateTarget(entry); PushHistory(entry) end
+_G._ChinonHub_Update = function(entry)
+    UpdateTarget(entry)
+    PushHistory(entry)
+end
+
 _G._ChinonHub_SyncUI = function()
     if damageSliderRef then damageSliderRef.set(State.damageMult) end
     if multBoxRef then multBoxRef.Text = string.format("%.2f", State.damageMult) end
-    if ovBoxRef then ovBoxRef.Text = State.overrideAmt and tostring(State.overrideAmt) or "" end
+    if ovBoxRef then
+        if State.overrideAmt then ovBoxRef.Text = tostring(State.overrideAmt) else ovBoxRef.Text = "" end
+    end
     if toggleRef then toggleRef.set(State.enabled) end
     if minToggleSwitchRef then minToggleSwitchRef.set(State.toggleMinEnabled) end
     if autoSwitchRef then autoSwitchRef.set(GetAuto()) end
@@ -642,18 +737,19 @@ local function Kill()
     _G._ChinonHub_SyncUI = nil
     _G._ChinonHub_UpdateFloating = nil
     _G._ChinonHub_Runtime = nil
-    State.history = {}; State.lastTarget = nil
+    State.history = {}
+    State.lastTarget = nil
     print("[CHINON HUB] " .. T("killed"))
 end
 
 CloseBtn.MouseButton1Click:Connect(Kill)
 
 _G._ChinonHub_Runtime = {
-    Kill=Kill, Save=SaveCfg, Load=LoadCfg,
-    SetAutoload=SetAuto, GetAutoload=GetAuto,
-    DelAutoload=DelAuto, DelSave=DelSave,
-    State=State, Cap=Cap, Executor=EXEC_NAME,
-    HookMode=function() return hookMode end,
+    Kill = Kill, Save = SaveCfg, Load = LoadCfg,
+    SetAutoload = SetAuto, GetAutoload = GetAuto,
+    DelAutoload = DelAuto, DelSave = DelSave,
+    State = State, Cap = Cap, Executor = EXEC_NAME,
+    HookMode = function() return hookMode end,
 }
 
 -- ============================================================
@@ -662,24 +758,34 @@ _G._ChinonHub_Runtime = {
 RunService.Heartbeat:Connect(function()
     if killed or not State.lastTarget then return end
     local ent = workspace:FindFirstChild(State.lastTarget.targetId)
-        or (workspace:FindFirstChild("Entities") and workspace.Entities:FindFirstChild(State.lastTarget.targetId))
+    if not ent then
+        local ents = workspace:FindFirstChild("Entities")
+        if ents then ent = ents:FindFirstChild(State.lastTarget.targetId) end
+    end
     if not ent then return end
     local hum = ent:FindFirstChildOfClass("Humanoid")
-    local hp = hum and hum.Health or ent:GetAttribute("Health")
-    local maxHp = hum and hum.MaxHealth or ent:GetAttribute("MaxHealth")
+    local hp, maxHp
+    if hum then
+        hp = hum.Health
+        maxHp = hum.MaxHealth
+    else
+        hp = ent:GetAttribute("Health")
+        maxHp = ent:GetAttribute("MaxHealth")
+    end
     if hp then
         local c1 = Pages[T("tabs.combat")].page:FindFirstChild(T("target"), true)
         local hpLbl = c1 and c1:FindFirstChild("HpLbl")
-        if hpLbl then hpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), hp, maxHp or 0) end
+        if hpLbl then
+            hpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), hp, maxHp or 0)
+        end
     end
 end)
 
 if GetAuto() then
     local ok = LoadCfg()
-    print("[CHINON HUB] autoload:", ok and "ok" or "no config")
+    if ok then print("[CHINON HUB] autoload: ok") else print("[CHINON HUB] autoload: no config") end
 else
     _G._ChinonHub_SyncUI()
 end
 
--- banner final (depois de tudo montado)
 PrintBanner(true)
