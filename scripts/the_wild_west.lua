@@ -1,6 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
 -- CHINON HUB v11.2 — TWW com active real: SetVisible(false) pausa e limpa tudo.
--- Mantido: box/fill removido de animais, health bars dinâmicas, auto mine, aimbot hostil.
+-- Fix: nil-safe em computeBox / WorldToViewportPoint / compare (linha 265 v11.2)
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -87,6 +87,17 @@ local function rgb(c)
     return Color3.fromRGB(math.clamp(c.R or 255, 0, 255), math.clamp(c.G or 255, 0, 255), math.clamp(c.B or 255, 0, 255))
 end
 
+-- ============================================================
+-- FIX NIL: validações tipo-seguras para vector/number
+-- ============================================================
+local function validNumber(v) return type(v) == "number" and v == v end -- v == v rejeita NaN
+local function validVec3(v)
+    return typeof(v) == "Vector3" and validNumber(v.X) and validNumber(v.Y) and validNumber(v.Z)
+end
+local function validVec2(v)
+    return typeof(v) == "Vector2" and validNumber(v.X) and validNumber(v.Y)
+end
+
 local function safeBasePart(inst)
     if not inst or not inst.Parent then return nil end
     if inst:IsA("BasePart") then return inst end
@@ -106,10 +117,10 @@ end
 
 local function getPos(inst)
     local bp = safeBasePart(inst)
-    if bp then return bp.Position end
+    if bp and validVec3(bp.Position) then return bp.Position end
     if inst and inst:IsA("Model") then
         local ok, cf = pcall(function() return inst:GetBoundingBox().Position end)
-        if ok and cf then return cf end
+        if ok and validVec3(cf) then return cf end
     end
     return nil
 end
@@ -136,7 +147,8 @@ end
 
 local function MyPos()
     local rig = getLocalRig()
-    return getPos(rig) or Vector3.new(0, 0, 0)
+    local p = getPos(rig)
+    return p or Vector3.new(0, 0, 0)
 end
 
 local function IsFriend(plr) return Config.Friends[plr.UserId] == true end
@@ -160,7 +172,6 @@ task.spawn(function()
     end
 end)
 
--- Módulos extras
 task.spawn(function()
     while LP.Parent do
         task.wait(0.25)
@@ -188,7 +199,9 @@ task.spawn(function()
                 local root = char:FindFirstChild("HumanoidRootPart")
                 if root then
                     local vel = root.AssemblyLinearVelocity
-                    if vel.Y < -60 then pcall(function() root.AssemblyLinearVelocity = Vector3.new(vel.X, -10, vel.Z) end) end
+                    if validVec3(vel) and vel.Y < -60 then
+                        pcall(function() root.AssemblyLinearVelocity = Vector3.new(vel.X, -10, vel.Z) end)
+                    end
                 end
             end
         end
@@ -239,10 +252,26 @@ task.spawn(function()
     end
 end)
 
+-- ============================================================
+-- ScreenPos / IsVisible — nil-safe
+-- ============================================================
+local function ScreenPos(worldPos)
+    local cam = Workspace.CurrentCamera
+    if not cam or not validVec3(worldPos) then return Vector2.new(0, 0), false, 0 end
+    local v, onScreen = cam:WorldToViewportPoint(worldPos)
+    if not validVec3(v) then return Vector2.new(0, 0), false, 0 end
+    local vp = cam.ViewportSize
+    if not vp then return Vector2.new(0, 0), false, 0 end
+    local z = validNumber(v.Z) and v.Z or 0
+    local inBounds = z > 0 and v.X >= 0 and v.X <= vp.X and v.Y >= 0 and v.Y <= vp.Y
+    return Vector2.new(v.X, v.Y), onScreen and inBounds, z
+end
+
 local function IsVisible(targetPos, rig)
     local cam = Workspace.CurrentCamera
-    if not cam then return false end
+    if not cam or not validVec3(targetPos) then return false end
     local origin = cam.CFrame.Position
+    if not validVec3(origin) then return false end
     local dir = targetPos - origin
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
@@ -252,17 +281,8 @@ local function IsVisible(targetPos, rig)
     params.FilterDescendantsInstances = exclude
     local hit = Workspace:Raycast(origin, dir, params)
     if not hit then return true end
-    if rig and hit.Instance:IsDescendantOf(rig) then return true end
+    if rig and hit.Instance and hit.Instance:IsDescendantOf(rig) then return true end
     return false
-end
-
-local function ScreenPos(worldPos)
-    local cam = Workspace.CurrentCamera
-    if not cam then return Vector2.new(0, 0), false, 0 end
-    local v, onScreen = cam:WorldToViewportPoint(worldPos)
-    local vp = cam.ViewportSize
-    local inBounds = v.Z > 0 and v.X >= 0 and v.X <= vp.X and v.Y >= 0 and v.Y <= vp.Y
-    return Vector2.new(v.X, v.Y), onScreen and inBounds, v.Z
 end
 
 local function FindNearestTarget(maxDist)
@@ -278,7 +298,7 @@ local function FindNearestTarget(maxDist)
                 local hum = rig:FindFirstChildOfClass("Humanoid")
                 if hum and hum.Health > 0 then
                     local part = rig:FindFirstChild("Head", true) or safeBasePart(rig)
-                    if part and part:IsA("BasePart") then
+                    if part and part:IsA("BasePart") and validVec3(part.Position) then
                         local dist3 = (part.Position - my).Magnitude
                         if dist3 <= maxDist then
                             local sp, on = ScreenPos(part.Position)
@@ -300,7 +320,7 @@ task.spawn(function()
         task.wait(0.1)
         if active and Config.SilentAim then
             local _, part = FindNearestTarget(Config.AimbotMaxDist)
-            if part and part:IsA("BasePart") then
+            if part and part:IsA("BasePart") and validVec3(part.Position) then
                 local cam = Workspace.CurrentCamera
                 if cam then
                     local cur = cam.CFrame
@@ -316,7 +336,7 @@ task.spawn(function()
         task.wait(0.05)
         if active and Config.AimAssist then
             local _, part = FindNearestTarget(Config.AimbotMaxDist)
-            if part and part:IsA("BasePart") then
+            if part and part:IsA("BasePart") and validVec3(part.Position) then
                 local cam = Workspace.CurrentCamera
                 if cam then
                     local cur = cam.CFrame
@@ -481,11 +501,11 @@ local function classifyNPC(model, hum)
     local isHostileAttr = model:GetAttribute("Hostile") == true or model:GetAttribute("IsEnemy") == true or model:GetAttribute("IsAI") == true
     local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
     local movingTowardMe = false
-    if root then
+    if root and root:IsA("BasePart") and validVec3(root.Position) then
         local pos = root.Position
         local last = lastNPCPos[model]
         lastNPCPos[model] = pos
-        if last and (pos - last).Magnitude > 0.5 then
+        if last and validVec3(last) and (pos - last).Magnitude > 0.5 then
             local myPos = MyPos()
             local toMe = myPos - pos
             local vel = pos - last
@@ -735,7 +755,7 @@ local function pickAutoMineTarget()
     local my = MyPos()
     local best, bestDist = nil, Config.AutoMineRadius
     for model, info in pairs(OreCache) do
-        if model.Parent and info.bp and info.bp.Parent then
+        if model.Parent and info.bp and info.bp.Parent and validVec3(info.bp.Position) then
             if not (Config.AutoMineHideEmpty and info.remaining <= 0) then
                 local oreLower = string.lower(info.oreType)
                 local allowed = false
@@ -751,10 +771,11 @@ local function pickAutoMineTarget()
 end
 
 local function buildPath(targetPos)
+    if not validVec3(targetPos) then return nil end
     local char = LP.Character
     if not char then return nil end
     local root = char:FindFirstChild("HumanoidRootPart")
-    if not root then return nil end
+    if not root or not validVec3(root.Position) then return nil end
     local path = PathSvc:CreatePath({ AgentRadius = 2.0, AgentHeight = 5.0, AgentCanJump = true, WaypointSpacing = 4 })
     local ok = pcall(function() path:ComputeAsync(root.Position, targetPos) end)
     if not ok or path.Status ~= Enum.PathStatus.Success then return nil end
@@ -770,7 +791,7 @@ local function autoMineStep()
     if not char then return end
     local hum = char:FindFirstChildOfClass("Humanoid")
     local root = char:FindFirstChild("HumanoidRootPart")
-    if not hum or not root then return end
+    if not hum or not root or not validVec3(root.Position) then return end
     local now = os.clock()
     if not autoMineState.target or not autoMineState.target.Parent or not OreCache[autoMineState.target] then
         local target = pickAutoMineTarget()
@@ -778,7 +799,7 @@ local function autoMineStep()
             autoMineState.target = target; autoMineState.path = nil; autoMineState.waypoints = nil; autoMineState.wpIdx = 1; autoMineState.stuckTimer = 0; autoMineState.lastPos = root.Position
             if Config.AutoMineMode == "teleport" then
                 local info = OreCache[target]
-                if info and info.bp and now - autoMineState.lastTeleport >= Config.AutoMineTeleportCooldown then
+                if info and info.bp and validVec3(info.bp.Position) and now - autoMineState.lastTeleport >= Config.AutoMineTeleportCooldown then
                     root.CFrame = CFrame.new(info.bp.Position + Vector3.new(0, 3, 0)); autoMineState.lastTeleport = now
                 end
             end
@@ -788,7 +809,7 @@ local function autoMineStep()
     end
     local target = autoMineState.target
     local info = OreCache[target]
-    if not info or not info.bp then autoMineState.target = nil; return end
+    if not info or not info.bp or not validVec3(info.bp.Position) then autoMineState.target = nil; return end
     local targetPos = info.bp.Position
     local myPos = root.Position
     local dist = (targetPos - myPos).Magnitude
@@ -915,7 +936,7 @@ local function FindAimTarget()
         if not hum then return end
         if hum.Health <= 0 and Config.AimbotIgnoreDead then return end
         local hitPart = rig:FindFirstChild(Config.AimbotHitPart, true) or safeBasePart(rig)
-        if not hitPart or not hitPart:IsA("BasePart") then return end
+        if not hitPart or not hitPart:IsA("BasePart") or not validVec3(hitPart.Position) then return end
         local dist3 = (hitPart.Position - my).Magnitude
         if dist3 > Config.AimbotMaxDist then return end
         local sp, onScreen = ScreenPos(hitPart.Position)
@@ -945,7 +966,7 @@ local function ApplyAimbot(dt)
     if not cam then return end
     if not isAimbotKeyDown() then return end
     local _, part = FindAimTarget()
-    if part and part:IsA("BasePart") then
+    if part and part:IsA("BasePart") and validVec3(part.Position) then
         local cur = cam.CFrame
         local newCF = CFrame.new(cur.Position, part.Position)
         local s = math.clamp(Config.AimbotSmooth or 0, 0, 10)
@@ -1054,7 +1075,7 @@ local function UpdateRadar()
         if plr ~= LP then
             local rig = PlayerModelCache[plr] or plr.Character
             local pos = getPos(rig)
-            if pos then
+            if pos and validVec3(pos) then
                 local rel = pos - my
                 local dist = rel.Magnitude
                 if dist <= Config.RadarRange then
@@ -1172,7 +1193,6 @@ local function DrawBones(d, rig, entityColor)
         if d.bones then for _, ln in ipairs(d.bones) do pcall(function() ln.Visible = false end) end end
         return
     end
-
     if not d.bones then d.bones = {} end
     while #d.bones < #BONE_PAIRS do
         local ln = NewDrawing("Line", { Thickness = 1, Color = entityColor, Visible = false })
@@ -1198,10 +1218,7 @@ local function DrawBones(d, rig, entityColor)
 end
 
 -- ============================================================
--- CONTRATO HUB (regra de ouro v10.4 + active v11.2)
---   SetVisible(true)  = pausa/limpa TWW (active=false, sem ESP/aimbot)
---   SetVisible(false) = ativa TWW de novo (active=true)
---   SetEnabled        = alias para SetVisible (compat)
+-- CONTRATO HUB
 -- ============================================================
 local function SetVisible(v)
     active = v and true or false
@@ -1229,7 +1246,6 @@ local function SetEnabled(v) SetVisible(v) end
 _G._ChinonTWW_SetVisible = SetVisible
 _G._ChinonTWW_SetEnabled = SetEnabled
 
--- Kill deste script (registrado no _G por placeId — compatível com KillEntry do hub)
 local function KillTWW()
     active = false
     pcall(function() RunService:UnbindFromRenderStep("ChinonAimbot") end)
@@ -1252,9 +1268,7 @@ local function KillTWW()
     for obj, hl in pairs(highlights) do pcall(function() hl:Destroy() end) end
     highlights = {}
     ApplyLighting(true)
-    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] == KillTWW then
-        _G._ChinonKill[PLACE_ID] = nil
-    end
+    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] == KillTWW then _G._ChinonKill[PLACE_ID] = nil end
     if _G._ChinonTWW_SetVisible == SetVisible then _G._ChinonTWW_SetVisible = nil end
     if _G._ChinonTWW_SetEnabled == SetEnabled then _G._ChinonTWW_SetEnabled = nil end
 end
@@ -1262,9 +1276,12 @@ end
 _G._ChinonKill = _G._ChinonKill or {}
 _G._ChinonKill[PLACE_ID] = KillTWW
 
--- Loop de render principal (ESP + radar + fov)
+-- ============================================================
+-- ESP LOOP PRINCIPAL — nil-safe
+-- ============================================================
 local renderAccum = 0
 local lastRadarUpdate = 0
+
 RunService.RenderStepped:Connect(function(dt)
     if not active then return end
     renderAccum = renderAccum + dt
@@ -1277,29 +1294,33 @@ RunService.RenderStepped:Connect(function(dt)
         UpdateRadar()
         lastRadarUpdate = now
     end
-    -- ESP loop principal (resumido: pontos-chave do v11.2)
+
     local cam = Workspace.CurrentCamera
     if not cam then return end
     local my = MyPos()
-    local function processRig(rig, entityColor, dist, showBones, showBoxFill)
+
+    local function processRig(rig, entityColor, dist, showBones)
         local hrp = rig:FindFirstChild("HumanoidRootPart") or safeBasePart(rig)
         local head = rig:FindFirstChild("Head", true)
-        if not hrp then return end
-        local topPos = head and head:IsA("BasePart") and (head.Position + Vector3.new(0, 0.6, 0)) or (hrp.Position + Vector3.new(0, 3, 0))
+        if not hrp or not hrp:IsA("BasePart") or not validVec3(hrp.Position) then return end
+        local topPos
+        if head and head:IsA("BasePart") and validVec3(head.Position) then
+            topPos = head.Position + Vector3.new(0, 0.6, 0)
+        else
+            topPos = hrp.Position + Vector3.new(0, 3, 0)
+        end
         local botPos = hrp.Position - Vector3.new(0, 3, 0)
+
         local topS, topOn, topZ = ScreenPos(topPos)
         local botS, botOn, botZ = ScreenPos(botPos)
         local d = EnsureDrawings(rig)
-        if topOn and botOn and topZ > 0 and botZ > 0 then
+
+        if topOn and botOn and validNumber(topZ) and validNumber(botZ) and topZ > 0 and botZ > 0 then
             local h = math.abs(botS.Y - topS.Y)
             local w = h * 0.65
             local sp = Vector2.new((topS.X + botS.X) * 0.5, (topS.Y + botS.Y) * 0.5)
             if h > 4 then
                 DrawBoxAndHead(d, sp, h, w, entityColor)
-                if showBoxFill and Config.ESP_BoxFill then
-                    if not d.fill then d.fill = NewDrawing("Square", { Filled = true, Thickness = 0, Transparency = 0.76 }) end
-                    if d.fill then d.fill.Size = Vector2.new(w, h); d.fill.Position = Vector2.new(sp.X - w / 2, sp.Y - h / 2); d.fill.Color = entityColor; d.fill.Visible = true end
-                elseif d.fill then d.fill.Visible = false end
                 local hum = rig:FindFirstChildOfClass("Humanoid")
                 if hum then DrawHealthBar(d, sp, h, w, hum.Health, hum.MaxHealth) end
                 if Config.ESP_Distance then
@@ -1319,53 +1340,49 @@ RunService.RenderStepped:Connect(function(dt)
         end
     end
 
-    -- Players
     if Config.ESP_Players then
         for plr, rig in pairs(PlayerModelCache) do
             if rig and rig.Parent and plr ~= LP then
                 local pos = getPos(rig)
-                if pos and (pos - my).Magnitude <= Config.MaxPlayerDist then
+                if pos and validVec3(pos) and (pos - my).Magnitude <= Config.MaxPlayerDist then
                     local col, _ = getRoleColorForPlayer(plr, rig)
-                    processRig(rig, col, (pos - my).Magnitude, true, false)
+                    processRig(rig, col, (pos - my).Magnitude, true)
                 end
             end
         end
     end
-    -- NPCs
     if Config.ESP_NPC then
         for npc, info in pairs(NPCCache) do
             if npc.Parent and info.hp > 0 then
                 local pos = getPos(npc)
-                if pos and (pos - my).Magnitude <= Config.MaxNPCDist then
+                if pos and validVec3(pos) and (pos - my).Magnitude <= Config.MaxNPCDist then
                     local col = info.hostile and rgb(Config.Colors.NPCAI) or rgb(Config.Colors.NPC)
                     if info.vendor then col = rgb(Config.Colors.Vendor) end
-                    processRig(npc, col, (pos - my).Magnitude, true, false)
+                    processRig(npc, col, (pos - my).Magnitude, true)
                 end
             end
         end
     end
-    -- Animals
     if Config.ESP_Animals then
         for animal, info in pairs(AnimalCache) do
             if animal.Parent and info.hp > 0 then
                 local pos = getPos(animal)
-                if pos and (pos - my).Magnitude <= Config.MaxAnimalDist then
+                if pos and validVec3(pos) and (pos - my).Magnitude <= Config.MaxAnimalDist then
                     local col = info.isLeg and rgb(Config.Colors.Legendary) or (info.isHorse and rgb(Config.Colors.Horse) or rgb(Config.Colors.NormalAnimal))
-                    processRig(animal, col, (pos - my).Magnitude, false, false)
+                    processRig(animal, col, (pos - my).Magnitude, false)
                 end
             end
         end
     end
-    -- Ores
     if Config.ESP_Ores and hasDrawing then
         for model, info in pairs(OreCache) do
-            if model.Parent and info.bp and info.bp.Parent then
+            if model.Parent and info.bp and info.bp.Parent and validVec3(info.bp.Position) then
                 local pos = info.bp.Position
                 local dist = (pos - my).Magnitude
                 if dist <= Config.MaxOreDist then
                     local sp, on = ScreenPos(pos)
                     local d = EnsureDrawings(model)
-                    if on then
+                    if on and validVec2(sp) then
                         if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                         if d.name then d.name.Text = info.oreType; d.name.Position = sp; d.name.Color = rgb(Config.Colors.Ore); d.name.Visible = true end
                         if not d.box then d.box = NewDrawing("Square", { Filled = false, Thickness = 1 }) end
@@ -1379,4 +1396,4 @@ RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-print("[CHINON HUB] TWW v11.2 carregado. SetVisible(true)=pausa, SetVisible(false)=ativa.")
+print("[CHINON HUB] TWW v11.2 carregado. Fix nil-safe em computeBox/WorldToViewportPoint ativo.")
