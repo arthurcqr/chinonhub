@@ -1,5 +1,5 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores
--- CHINON HUB v10.2 — Loader + Spy Reader + Kill + Toggle flutuante.
+-- CHINON HUB v10.3 — Loader + Spy Reader + Kill + Toggle flutuante.
 -- ===== REGRA DE OURO (NÃO QUEBRAR) =====
 -- 1) ENQUANTO O LOADER ESTIVER VISÍVEL, NENHUM SCRIPT DE JOGO RODA.
 -- 2) AO APERTAR "CARREGAR", O LOADER SE ESCONDE E O SCRIPT ESCOLHIDO ASSUME.
@@ -67,9 +67,7 @@ local Registry = {
     },
 }
 
--- ============================================================
 -- ESTADO PERSISTENTE DO LOADER
--- ============================================================
 _G._ChinonLoaderState = _G._ChinonLoaderState or {
     activeEntry = nil,
     loaderVisible = true,
@@ -78,6 +76,10 @@ _G._ChinonLoaderState = _G._ChinonLoaderState or {
 
 local loadedScripts = {}
 local loadingInProgress = {}
+
+-- FORWARD DECLARATIONS (crítico: antes de qualquer callback)
+local refreshSpyUI
+local SetHubVisible
 
 local function FindEntryByName(name)
     for _, e in ipairs(Registry) do
@@ -160,12 +162,6 @@ local function RunScriptFor(entry, silent)
     print("[CHINON HUB] Carregado: " .. entry.name)
     return true
 end
-
--- ============================================================
--- FORWARD DECLARATIONS (evita attempt to call a nil value)
--- ============================================================
-local refreshSpyUI
-local SetHubVisible
 
 -- SPY READER
 local SpyLogs = {}
@@ -577,7 +573,7 @@ end)
 
 spyClear.MouseButton1Click:Connect(function()
     SpyLogs = {}
-    refreshSpyUI()
+    if refreshSpyUI then refreshSpyUI() end
 end)
 
 local spyList = Instance.new("ScrollingFrame")
@@ -701,7 +697,6 @@ local strokeToggle = Instance.new("UIStroke"); strokeToggle.Color = Theme.accent
 
 local hubVisible = true
 
--- Implementação real (já declarada no forward)
 SetHubVisible = function(v, fromScriptLoad)
     hubVisible = v
     Main.Visible = v
@@ -748,4 +743,4 @@ end)
 
 SelectTab("JOGOS")
 SetHubVisible(true, false)
-print("[CHINON HUB] v10.2 carregado. Regra de ouro ativa: loader não coexiste com script.")
+print("[CHINON HUB] v10.3 carregado. Regra de ouro ativa: loader não coexiste com script.")
