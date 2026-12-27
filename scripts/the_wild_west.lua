@@ -1,6 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9.6 — DIAG de itens dropados, ESP classificado (money/bounty/bag/hide/tooth/meat/ore/food/supply),
--- props explosivos, NPC combativo por arma/DisplayName, aimbot RenderPriority.Last, combat expandido.
+-- CHINON HUB v10.0 — NPC classifier invertido (vendor-first), loot whitelist, ores expandidos, auto mine.
+-- Base: v9.6 + correções estruturais.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -64,6 +64,12 @@ local Config = {
     SilentAim        = false,
     AimAssist        = false,
 
+    -- Auto Mine
+    AutoMine         = false,
+    AutoMineRadius   = 120,
+    AutoMineOreTypes = { Copper = true, Zinc = true, Iron = true, Silver = true, Gold = true, Quartz = true, Coal = true },
+    AutoMineMoveTimeout = 6.0,
+
     Colors = {
         TeamColorEnabled = true,
         Outlaw       = { R = 255, G = 46,  B = 59  },
@@ -78,10 +84,12 @@ local Config = {
         Horse        = { R = 232, G = 121, B = 249 },
         NPC          = { R = 250, G = 204, B = 21  },
         NPCAI        = { R = 255, G = 82,  B = 82  },
+        Vendor       = { R = 120, G = 180, B = 255 },
         Ore          = { R = 255, G = 215, B = 0   },
         Loot         = { R = 56,  G = 189, B = 248 },
         Money        = { R = 34,  G = 197, B = 94  },
         Bounty       = { R = 255, G = 165, B = 0   },
+        GoldBar      = { R = 255, G = 200, B = 0   },
         Prop         = { R = 255, G = 90,  B = 20  },
         ChamsFill    = { R = 230, G = 45,  B = 55  },
         Box          = { R = 255, G = 255, B = 255 },
@@ -236,7 +244,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- MÓDULOS EXTRAS
+-- MÓDULOS EXTRAS (stamina, fall, weapon attrs)
 -- ============================================================
 task.spawn(function()
     while LP.Parent do
@@ -459,7 +467,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- ROLE DETECTOR
+-- ROLE DETECTOR (players)
 -- ============================================================
 local function getRoleColorForPlayer(plr, rig)
     local C = Config.Colors
@@ -568,7 +576,7 @@ local function RemoveHighlight(model)
 end
 
 -- ============================================================
--- SCANNERS + COMBAT NPC + LOOT CLASSIFICATION
+-- SCANNERS — NPC CLASSIFIER INVERTIDO (vendor-first)
 -- ============================================================
 local PlayerModelCache = {}
 local AnimalCache      = {}
@@ -577,6 +585,7 @@ local OreCache         = {}
 local LootCache        = {}
 local MoneyCache       = {}
 local BountyCache      = {}
+local GoldBarCache     = {}
 local PropCache        = {}
 local ThunderCache     = {}
 
@@ -588,11 +597,20 @@ local ANIMAL_KEYWORDS = {
     "scorpion", "armadillo", "panther", "jaguar", "tiger", "lion",
 }
 
-local NPC_AI_KEYWORDS = {
-    "bandit", "outlaw", "enemy", "hostile", "soldier",
-    "gunman", "shooter", "ai", "combat", "merc", "boss", "mob",
-    "robber", "criminal", "sharpshooter", "general", "lawman",
-    "sheriff", "deputy",
+-- Nomes de lojistas/vendors conhecidos da wiki (Civilian jobs)
+local VENDOR_NAME_HINTS = {
+    "shopkeeper", "vendor", "merchant", "store", "generalstore", "gunsmith",
+    "blacksmith", "bartender", "banker", "teller", "stable", "horse",
+    "postmaster", "mayor", "doctor", "saloon", "innkeeper", "trapper",
+    "butcher", "tailor", "carpenter", "farmer", "miner",
+}
+
+-- Palavras que indicam NPC combativo (bandido, lei, exército)
+local COMBAT_NPC_HINTS = {
+    "bandit", "outlaw", "enemy", "hostile", "soldier", "gunman",
+    "shooter", "combat", "merc", "boss", "mob", "robber", "criminal",
+    "sharpshooter", "general", "lawman", "sheriff", "deputy", "guard",
+    "prison", "military", "bodyguard", "hitman",
 }
 
 local function isAnimalName(name)
@@ -610,13 +628,15 @@ end
 
 local function hasVendorPrompt(model)
     local function rec(inst, depth)
-        if depth > 3 then return false end
+        if depth > 4 then return false end
         for _, c in ipairs(inst:GetChildren()) do
             if c:IsA("ProximityPrompt") then
                 local at = string.lower(tostring(c.ActionText or ""))
                 local ot = string.lower(tostring(c.ObjectText or ""))
-                if at:find("buy") or at:find("shop") or at:find("talk") or at:find("comprar") or at:find("loja") or at:find("falar")
-                    or ot:find("shop") or ot:find("store") or ot:find("loja") or ot:find("vendor") then
+                if at:find("buy") or at:find("shop") or at:find("talk") or at:find("comprar")
+                    or at:find("loja") or at:find("falar") or at:find("open") or at:find("trade")
+                    or ot:find("shop") or ot:find("store") or ot:find("loja") or ot:find("vendor")
+                    or ot:find("merchant") or ot:find("blacksmith") or ot:find("gunsmith") then
                     return true
                 end
             end
@@ -651,54 +671,206 @@ end
 
 local lastNPCPos = {}
 
-local function isCombatNPC(model, hum)
-    if hasVendorPrompt(model) then return false end
-    if hasWeaponChild(model) then return true end
-    if NPCRoot and model.Parent == NPCRoot then return true end
-    local dn = string.lower(tostring(hum.DisplayName or ""))
-    for _, kw in ipairs(NPC_AI_KEYWORDS) do
-        if dn:find(kw, 1, true) then return true end
+-- Classificação invertida: primeiro vendor, depois combat, fallback civilian
+local function classifyNPC(model, hum)
+    local nameLower = string.lower(model.Name)
+    local displayLower = string.lower(tostring(hum.DisplayName or ""))
+
+    -- 1) VENDOR: prompt de loja OU nome conhecido de lojista
+    if hasVendorPrompt(model) then
+        return "vendor", true
     end
+    for _, kw in ipairs(VENDOR_NAME_HINTS) do
+        if nameLower:find(kw, 1, true) or displayLower:find(kw, 1, true) then
+            return "vendor", true
+        end
+    end
+
+    -- 2) COMBAT: arma + keywords de combate OU tag de facção
+    local hasWeapon = hasWeaponChild(model)
+    if hasWeapon then
+        for _, kw in ipairs(COMBAT_NPC_HINTS) do
+            if nameLower:find(kw, 1, true) or displayLower:find(kw, 1, true) then
+                return "combat", true
+            end
+        end
+    end
+
+    -- 3) Tags de CollectionService
+    for _, tag in ipairs(CS:GetTags(model)) do
+        local lt = string.lower(tag)
+        if lt:find("vendor") or lt:find("shop") or lt:find("merchant") then
+            return "vendor", true
+        end
+        for _, kw in ipairs(COMBAT_NPC_HINTS) do
+            if lt:find(kw, 1, true) then return "combat", true end
+        end
+    end
+
+    -- 4) Atributos explícitos
+    if model:GetAttribute("IsVendor") == true or model:GetAttribute("Vendor") == true then
+        return "vendor", true
+    end
+    if model:GetAttribute("IsAI") == true or model:GetAttribute("Hostile") == true or model:GetAttribute("IsEnemy") == true then
+        return "combat", true
+    end
+
+    -- 5) Movimento: NPC que anda e não é vendor provavelmente é combativo ou civil
     local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
+    local moving = false
     if root then
         local pos = root.Position
         local last = lastNPCPos[model]
         lastNPCPos[model] = pos
-        if last and (pos - last).Magnitude > 0.5 then return true end
+        if last and (pos - last).Magnitude > 0.5 then moving = true end
     end
-    if model:GetAttribute("IsAI") == true or model:GetAttribute("Hostile") == true or model:GetAttribute("IsEnemy") == true then
-        return true
-    end
-    for _, tag in ipairs(CS:GetTags(model)) do
-        local lt = string.lower(tag)
-        if lt:find("bandit") or lt:find("outlaw") or lt:find("lawman") or lt:find("military") or lt:find("guard") or lt:find("shooter") then
-            return true
-        end
-    end
-    return false
+
+    -- 6) Fallback: civilian (não marcado como IA, mas visível se ESP_NPC)
+    return "civilian", moving
 end
 
--- Categorias de loot (para classificar o que caiu no chão)
-local LOOT_CATEGORIES = {
-    money  = { "moneybag", "money_bag", "cashbag", "cash_bag", "money", "cash", "coin", "goldbar", "gold_bar" },
-    bounty = { "bountybag", "bounty_bag", "bounty", "reward" },
-    bag    = { "lootbag", "loot_bag", "bag", "pouch", "sack" },
-    hide   = { "hide", "pelt", "fur", "skin", "leather" },
-    tooth  = { "tooth", "teeth", "claw", "fang", "horn", "antler", "bone" },
-    meat   = { "meat", "venison", "steak", "beef", "pork", "carcass" },
-    ore    = { "ore", "nugget", "copper", "iron", "silver", "gold", "coal", "quartz", "crystal", "diamond", "ruby", "emerald", "sapphire", "gem" },
-    food   = { "watermelon", "melon", "apple", "banana", "berry", "fruit", "food", "ration" },
-    supply = { "ammo", "bullet", "dynamite", "powder", "herb", "plant", "bottle", "whiskey", "tonic", "supply", "crate", "chest", "pickup" },
+-- ============================================================
+-- LOOT WHITELIST (nomes exatos + categorias)
+-- ============================================================
+local LOOT_WHITELIST = {
+    -- Money / Gold
+    ["MoneyBag"] = "money",
+    ["Money_Bag"] = "money",
+    ["CashBag"] = "money",
+    ["Cash_Bag"] = "money",
+    ["CoinPurse"] = "money",
+    ["GoldPile"] = "goldbar",
+    ["GoldBar"] = "goldbar",
+    ["Gold_Bar"] = "goldbar",
+    ["GoldNugget"] = "goldbar",
+    -- Bounty
+    ["BountyBag"] = "bounty",
+    ["Bounty_Bag"] = "bounty",
+    ["Bounty"] = "bounty",
+    -- Loot bags
+    ["LootBag"] = "bag",
+    ["Loot_Bag"] = "bag",
+    ["Pouch"] = "bag",
+    ["Sack"] = "bag",
+    ["Arch_SackSimple"] = "bag",
+    ["RolledUpSleepingBag"] = "bag",
+    -- Containers / registradoras / cofres
+    ["CashRegister"] = "register",
+    ["GearChest"] = "chest",
+    ["Chest"] = "chest",
+    ["Safe"] = "safe",
+    ["Lockbox"] = "safe",
+    -- Animal drops
+    ["Hide"] = "hide",
+    ["Pelt"] = "hide",
+    ["Fur"] = "hide",
+    ["Tooth"] = "tooth",
+    ["Fang"] = "tooth",
+    ["Claw"] = "tooth",
+    ["Horn"] = "tooth",
+    ["Antler"] = "tooth",
+    ["Meat"] = "meat",
+    ["Venison"] = "meat",
+    -- Ores dropados
+    ["CopperOre"] = "ore",
+    ["ZincOre"] = "ore",
+    ["IronOre"] = "ore",
+    ["SilverOre"] = "ore",
+    ["GoldOre"] = "ore",
+    ["QuartzOre"] = "ore",
+    ["CoalOre"] = "ore",
+    ["Ore"] = "ore",
+    ["Nugget"] = "ore",
+    -- Gems
+    ["Ruby"] = "gem",
+    ["Emerald"] = "gem",
+    ["Sapphire"] = "gem",
+    ["Diamond"] = "gem",
+    ["UncutRuby"] = "gem",
+    -- Food / supply
+    ["Watermelon"] = "food",
+    ["Apple"] = "food",
+    ["Banana"] = "food",
+    ["Berry"] = "food",
+    ["Ammo"] = "supply",
+    ["Bullet"] = "supply",
+    ["Dynamite"] = "supply",
+    ["Powder"] = "supply",
+    ["Herb"] = "supply",
+    ["Whiskey"] = "supply",
+    ["Tonic"] = "supply",
+}
+
+-- Keywords de fallback (só usados se o nome exato não bater)
+local LOOT_KEYWORD_FALLBACK = {
+    money = { "moneybag", "cashbag", "coinpurse", "goldpile", "goldbar" },
+    bounty = { "bountybag" },
+    bag = { "lootbag", "rolledsleepingbag", "arch_sacksimple", "pouch", "sack" },
+    register = { "cashregister" },
+    chest = { "gearchest", "chest" },
+    safe = { "safe", "lockbox" },
+    hide = { "hide", "pelt", "fur" },
+    tooth = { "tooth", "fang", "claw", "horn", "antler" },
+    meat = { "meat", "venison" },
+    ore = { "copperore", "zinclore", "zincore", "ironore", "silverore", "goldore", "quartzore", "coalore" },
+    gem = { "ruby", "emerald", "sapphire", "diamond" },
+    food = { "watermelon", "apple", "banana", "berry" },
+    supply = { "ammo", "bullet", "dynamite", "powder", "herb", "whiskey", "tonic" },
 }
 
 local function classifyLootName(name)
-    local ln = string.lower(tostring(name or ""))
-    for cat, kws in pairs(LOOT_CATEGORIES) do
+    local raw = tostring(name or "")
+    if LOOT_WHITELIST[raw] then return LOOT_WHITELIST[raw] end
+    local ln = string.lower(raw)
+    for cat, kws in pairs(LOOT_KEYWORD_FALLBACK) do
         for _, kw in ipairs(kws) do
             if ln:find(kw, 1, true) then return cat end
         end
     end
     return nil
+end
+
+local BAD_KEYWORDS = {
+    "body", "scope", "barrel", "stock", "trigger", "grip", "cylinder",
+    "revolver", "rifle", "shotgun", "pistol", "gun", "weapon", "tool",
+    "hat", "shirt", "pants", "arm", "leg", "torso", "head",
+    "character", "humanoid", "chair", "cabinet", "table", "crate", "box",
+    "door", "window", "fence", "wall", "floor", "roof", "stair",
+}
+
+local PROP_KEYWORDS = {
+    "barrel", "explosive", "tnt", "dynamite", "powder", "keg", "bomb",
+    "explosivo", "barril",
+}
+
+local function isBadName(name)
+    local ln = string.lower(name)
+    for _, kw in ipairs(BAD_KEYWORDS) do
+        if ln == string.lower(kw) or ln:find(kw, 1, true) then return true end
+    end
+    return false
+end
+
+local function isDescendantOfCharacterOrTool(obj)
+    if not obj then return true end
+    if LP.Character and (obj == LP.Character or obj:IsDescendantOf(LP.Character)) then return true end
+    if LP:FindFirstChild("Backpack") and obj:IsDescendantOf(LP.Backpack) then return true end
+    for plr, rig in pairs(PlayerModelCache) do
+        if rig and (obj == rig or obj:IsDescendantOf(rig)) then return true end
+    end
+    for animal, _ in pairs(AnimalCache) do
+        if animal and (obj == animal or obj:IsDescendantOf(animal)) then return true end
+    end
+    for npc, _ in pairs(NPCCache) do
+        if npc and (obj == npc or obj:IsDescendantOf(npc)) then return true end
+    end
+    local cur = obj
+    for _ = 1, 4 do
+        if not cur then break end
+        if cur:IsA("Tool") then return true end
+        cur = cur.Parent
+    end
+    return false
 end
 
 local function scanPlayers()
@@ -746,15 +918,18 @@ local function scanNPCs()
         local hum = model:FindFirstChildOfClass("Humanoid")
         if not hum then return end
         if Players:FindFirstChild(model.Name) then return end
-        local vendor = hasVendorPrompt(model)
-        local combat = (not vendor) and isCombatNPC(model, hum)
+
+        local cls, flag = classifyNPC(model, hum)
         NPCCache[model] = {
             hp = hum.Health, maxHp = hum.MaxHealth or 0,
             name = model.Name,
             displayName = hum.DisplayName or model.Name,
-            isAI = combat,
-            vendor = vendor,
+            class = cls,          -- "vendor" | "combat" | "civilian"
+            isAI = (cls == "combat"),
+            isVendor = (cls == "vendor"),
+            vendor = (cls == "vendor"),
             hasWeapon = hasWeaponChild(model),
+            moving = flag,
         }
     end
     if NPCRoot then
@@ -766,10 +941,17 @@ local function scanNPCs()
     for _, child in ipairs(Workspace:GetChildren()) do
         if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") then consider(child) end
     end
-    for _, tag in ipairs({"NPC", "AI", "Enemy", "Bandit", "Guard", "Mob", "Vendor", "Shop"}) do
+    for _, tag in ipairs({"NPC", "AI", "Enemy", "Bandit", "Guard", "Mob", "Vendor", "Shop", "Merchant"}) do
         for _, obj in ipairs(CS:GetTagged(tag)) do consider(obj) end
     end
 end
+
+-- Minérios: Copper, Zinc, Iron, Silver, Gold, Quartz, Coal + gemas
+local ORE_KEYWORDS = {
+    "copper", "zinc", "iron", "silver", "gold", "quartz", "coal",
+    "ruby", "emerald", "sapphire", "diamond", "gem", "ore", "nugget",
+    "limestone",
+}
 
 local function scanOres()
     OreCache = {}
@@ -792,6 +974,20 @@ local function scanOres()
                         local attr = model:GetAttribute("OreRemaining") or model:GetAttribute("Remaining")
                         if type(attr) == "number" then remaining = attr end
                     end
+                    -- Fallback: verificar mesh nomeado (CopperOre, ZincOre, etc.)
+                    if remaining == 1 and not depleted then
+                        for _, d in ipairs(model:GetDescendants()) do
+                            if d:IsA("MeshPart") or d:IsA("BasePart") then
+                                local dn = string.lower(d.Name)
+                                for _, kw in ipairs(ORE_KEYWORDS) do
+                                    if dn:find(kw, 1, true) then
+                                        remaining = 2 -- assume não esgotado
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
                     if not depleted and remaining > 0 then
                         OreCache[model] = { bp = bp, oreType = oreType, remaining = remaining }
                     end
@@ -801,49 +997,11 @@ local function scanOres()
     end
 end
 
-local BAD_KEYWORDS = {
-    "body", "scope", "scopeBody", "barrel", "stock", "trigger", "grip", "cylinder",
-    "revolver", "rifle", "shotgun", "pistol", "gun", "weapon", "tool", "hat", "shirt", "pants",
-    "arm", "leg", "torso", "head", "character", "humanoid",
-}
-local PROP_KEYWORDS = {
-    "barrel", "explosive", "tnt", "dynamite", "powder", "keg", "bomb", "explosivo", "barril",
-}
-
-local function isBadName(name)
-    local ln = string.lower(name)
-    for _, kw in ipairs(BAD_KEYWORDS) do
-        if ln == string.lower(kw) then return true end
-    end
-    return false
-end
-
-local function isDescendantOfCharacterOrTool(obj)
-    if not obj then return true end
-    if LP.Character and (obj == LP.Character or obj:IsDescendantOf(LP.Character)) then return true end
-    if LP:FindFirstChild("Backpack") and obj:IsDescendantOf(LP.Backpack) then return true end
-    for plr, rig in pairs(PlayerModelCache) do
-        if rig and (obj == rig or obj:IsDescendantOf(rig)) then return true end
-    end
-    for animal, _ in pairs(AnimalCache) do
-        if animal and (obj == animal or obj:IsDescendantOf(animal)) then return true end
-    end
-    for npc, _ in pairs(NPCCache) do
-        if npc and (obj == npc or obj:IsDescendantOf(npc)) then return true end
-    end
-    local cur = obj
-    for _ = 1, 4 do
-        if not cur then break end
-        if cur:IsA("Tool") then return true end
-        cur = cur.Parent
-    end
-    return false
-end
-
 local function scanDropped()
     LootCache = {}
     MoneyCache = {}
     BountyCache = {}
+    GoldBarCache = {}
     local seen = {}
 
     local function considerItem(obj)
@@ -870,13 +1028,13 @@ local function scanDropped()
             BountyCache[obj] = { pos = pos, name = obj.Name, category = "bounty" }
             return
         end
+        if cat == "goldbar" then
+            GoldBarCache[obj] = { pos = pos, name = obj.Name, category = "goldbar" }
+            return
+        end
         if cat then
             LootCache[obj] = { pos = pos, name = obj.Name, category = cat }
             return
-        end
-        -- fallback: prompt/click sem nome reconhecido
-        if hasPrompt or hasClick then
-            LootCache[obj] = { pos = pos, name = obj.Name, category = "loot" }
         end
     end
 
@@ -891,7 +1049,7 @@ local function scanDropped()
         end
     end
 
-    for _, tag in ipairs({"Money", "Cash", "MoneyBag", "GoldBar", "DroppedItem", "DroppedItems", "Loot", "LootChest", "Pickup", "Watermelon", "Food", "Item", "BountyBag", "LootBag", "Hide", "Pelt", "Tooth", "Meat"}) do
+    for _, tag in ipairs({"Money", "Cash", "MoneyBag", "GoldBar", "GoldPile", "CoinPurse", "DroppedItem", "DroppedItems", "Loot", "LootChest", "Pickup", "Watermelon", "Food", "Item", "BountyBag", "LootBag", "Hide", "Pelt", "Tooth", "Meat", "CashRegister", "GearChest", "RolledUpSleepingBag", "Arch_SackSimple"}) do
         for _, obj in ipairs(CS:GetTagged(tag)) do considerItem(obj) end
     end
 end
@@ -958,11 +1116,126 @@ task.spawn(function() while LP.Parent do pcall(scanProps); task.wait(2.5) end en
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- DIAGNÓSTICO DE NPC + ITENS DROPADOS
+-- AUTO MINE
+-- ============================================================
+local autoMineState = {
+    active = false,
+    target = nil,
+    lastMove = 0,
+    stuckTimer = 0,
+    lastPos = nil,
+}
+
+local function pickAutoMineTarget()
+    local my = MyPos()
+    local best, bestDist = nil, Config.AutoMineRadius
+    for model, info in pairs(OreCache) do
+        if model.Parent and info.bp and info.bp.Parent then
+            local oreLower = string.lower(info.oreType)
+            local allowed = false
+            for oreKey, enabled in pairs(Config.AutoMineOreTypes) do
+                if enabled and oreLower:find(string.lower(oreKey), 1, true) then
+                    allowed = true
+                    break
+                end
+            end
+            if allowed then
+                local dist = (info.bp.Position - my).Magnitude
+                if dist < bestDist and dist > 4 then -- não pegar o que está embaixo
+                    best, bestDist = model, dist
+                end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function autoMineStep()
+    if not Config.AutoMine then
+        autoMineState.active = false
+        autoMineState.target = nil
+        return
+    end
+
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root then return end
+
+    local now = os.clock()
+
+    -- Se não tem alvo ou alvo sumiu/esgotou, procurar novo
+    if not autoMineState.target or not autoMineState.target.Parent or not OreCache[autoMineState.target] then
+        local target, dist = pickAutoMineTarget()
+        if target then
+            autoMineState.target = target
+            autoMineState.stuckTimer = 0
+            autoMineState.lastPos = root.Position
+        else
+            autoMineState.target = nil
+            hum:Move(Vector3.new(0, 0, 0), false)
+            return
+        end
+    end
+
+    local target = autoMineState.target
+    local info = OreCache[target]
+    if not info or not info.bp then
+        autoMineState.target = nil
+        return
+    end
+
+    local targetPos = info.bp.Position
+    local myPos = root.Position
+    local dist = (targetPos - myPos).Magnitude
+
+    if dist <= 6 then
+        -- Perto o suficiente: parar e "minerar" (interagir via prompt se existir)
+        hum:Move(Vector3.new(0, 0, 0), false)
+        -- Tentar acionar ProximityPrompt de mineração
+        local prompt = target:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if prompt then
+            pcall(function() prompt:InputHoldBegin() end)
+        end
+        -- Se o nó não tem mais info.remaining > 1 ou sumiu, limpar alvo
+        if not OreCache[target] or OreCache[target].remaining <= 0 then
+            autoMineState.target = nil
+        end
+    else
+        -- Mover até o alvo
+        hum:MoveTo(targetPos)
+        autoMineState.lastMove = now
+
+        -- Detecção de stuck: se não moveu em 2s, pular alvo
+        if autoMineState.lastPos and (myPos - autoMineState.lastPos).Magnitude < 1 then
+            autoMineState.stuckTimer = autoMineState.stuckTimer + 0.5
+            if autoMineState.stuckTimer > 2.0 then
+                autoMineState.target = nil
+                autoMineState.stuckTimer = 0
+            end
+        else
+            autoMineState.stuckTimer = 0
+        end
+        autoMineState.lastPos = myPos
+    end
+end
+
+task.spawn(function()
+    while LP.Parent do
+        task.wait(0.25)
+        if Config.AutoMine then
+            pcall(autoMineStep)
+        end
+    end
+end)
+
+-- ============================================================
+-- DIAGNÓSTICO
 -- ============================================================
 local function DiagnoseNPCs()
     local lines = {}
-    table.insert(lines, "=== CHINON NPC DIAG ===")
+    table.insert(lines, "=== CHINON NPC DIAG v10 ===")
     table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
     table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
 
@@ -981,16 +1254,11 @@ local function DiagnoseNPCs()
         if not model or not model:IsA("Model") or seen[model] then return end
         seen[model] = true
         local hum = model:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
         local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
         local weapon = hasWeaponChild(model)
         local prompt = hasVendorPrompt(model)
-        local moving = false
-        if root then
-            local pos = root.Position
-            local last = lastNPCPos[model]
-            lastNPCPos[model] = pos
-            if last and (pos - last).Magnitude > 0.5 then moving = true end
-        end
+        local cls, flag = classifyNPC(model, hum)
         local attrs = {}
         for k, v in pairs(model:GetAttributes()) do
             if type(v) ~= "table" and type(v) ~= "Instance" then
@@ -998,15 +1266,12 @@ local function DiagnoseNPCs()
             end
         end
         local tags = CS:GetTags(model)
-        local team = "nil"
-        local plr = Players:FindFirstChild(model.Name)
-        if plr and plr.Team then team = plr.Team.Name end
         local dn = hum and hum.DisplayName or "nil"
         table.insert(lines, string.format(
-            "[%s] %s | display=%s | hum=%s weapon=%s prompt=%s moving=%s team=%s | attrs={%s} | tags={%s} | parent=%s",
-            parentName, model.Name, dn,
-            tostring(hum ~= nil), tostring(weapon), tostring(prompt), tostring(moving),
-            team, table.concat(attrs, ","), table.concat(tags, ","),
+            "[%s] %s | display=%s | class=%s | weapon=%s prompt=%s | attrs={%s} | tags={%s} | parent=%s",
+            parentName, model.Name, dn, cls,
+            tostring(weapon), tostring(prompt),
+            table.concat(attrs, ","), table.concat(tags, ","),
             model.Parent and model.Parent:GetFullName() or "nil"
         ))
     end
@@ -1029,7 +1294,7 @@ end
 
 local function DiagnoseDropped()
     local lines = {}
-    table.insert(lines, "=== CHINON LOOT DIAG ===")
+    table.insert(lines, "=== CHINON LOOT DIAG v10 ===")
     table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
     table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
 
@@ -1048,15 +1313,11 @@ local function DiagnoseDropped()
             or obj:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
         local cat = classifyLootName(obj.Name)
         if not (hasPrompt or hasClick or cat ~= nil) then return end
+        if isBadName(obj.Name) then return end
 
         local pos = getPos(obj)
         if not pos then return end
 
-        local promptInfo = ""
-        local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-        if prompt then
-            promptInfo = string.format("prompt(action=%s,object=%s)", tostring(prompt.ActionText), tostring(prompt.ObjectText))
-        end
         local attrs = {}
         for k, v in pairs(obj:GetAttributes()) do
             if type(v) ~= "table" and type(v) ~= "Instance" then
@@ -1064,17 +1325,12 @@ local function DiagnoseDropped()
             end
         end
         local tags = CS:GetTags(obj)
-        local bp = safeBasePart(obj)
-        local sizeStr = "nil"
-        if bp then
-            sizeStr = string.format("%.1f,%.1f,%.1f", bp.Size.X, bp.Size.Y, bp.Size.Z)
-        end
         count = count + 1
         table.insert(lines, string.format(
-            "[%s] %s | class=%s | cat=%s | prompt=%s | click=%s | pos=%.0f,%.0f,%.0f | size=%s | %s | attrs={%s} | tags={%s} | parent=%s",
+            "[%s] %s | class=%s | cat=%s | prompt=%s click=%s | pos=%.0f,%.0f,%.0f | attrs={%s} | tags={%s} | parent=%s",
             parentName, obj.Name, obj.ClassName, tostring(cat or "none"),
             tostring(hasPrompt), tostring(hasClick),
-            pos.X, pos.Y, pos.Z, sizeStr, promptInfo,
+            pos.X, pos.Y, pos.Z,
             table.concat(attrs, ","), table.concat(tags, ","),
             obj.Parent and obj.Parent:GetFullName() or "nil"
         ))
@@ -1140,7 +1396,7 @@ local function FindAimTarget()
     end
     if Config.AimbotNPC then
         for npc, info in pairs(NPCCache) do
-            if npc.Parent and info.hp > 0 and info.isAI then
+            if npc.Parent and info.hp > 0 and info.isAI and not info.isVendor then
                 consider(npc)
             end
         end
@@ -1559,14 +1815,28 @@ local function RenderESP()
         if Config.ESP_NPC then
             for npc, info in pairs(NPCCache) do
                 if npc.Parent then
-                    local show = (info.isAI and Config.ESP_NPCAI) or ((not info.isAI) and Config.ESP_NPC)
+                    local show = false
+                    local col = rgb(C.NPC)
+                    local prefix = "[NPC] "
+                    if info.isVendor then
+                        show = Config.ESP_NPC -- vendors aparecem se ESP_NPC ligado
+                        col = rgb(C.Vendor)
+                        prefix = "[VENDOR] "
+                    elseif info.isAI then
+                        show = Config.ESP_NPCAI
+                        col = rgb(C.NPCAI)
+                        prefix = "[IA] "
+                    else
+                        show = Config.ESP_NPC
+                        col = rgb(C.NPC)
+                        prefix = "[CIV] "
+                    end
                     local d = drawings[npc]
                     if show then
                         local pos3 = getPos(npc)
                         if pos3 then
                             local dist = (pos3 - my).Magnitude
                             if dist <= Config.MaxNPCDist then
-                                local col = info.isAI and rgb(C.NPCAI) or rgb(C.NPC)
                                 EnsureHighlight(npc, col)
                                 local sp, onScreen = ScreenPos(pos3 + Vector3.new(0, 2, 0))
                                 if onScreen then
@@ -1579,10 +1849,9 @@ local function RenderESP()
                                     DrawTracer(d, sp, col)
                                     if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                                     if d.name then
-                                        local tag = info.vendor and "[VENDOR] " or (info.isAI and "[NPC IA] " or "[NPC] ")
                                         local hpTxt = Config.ESP_Health and string.format(" [%d]", math.floor(info.hp)) or ""
                                         local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                        d.name.Text = tag .. tostring(info.displayName or npc.Name) .. hpTxt .. distTxt
+                                        d.name.Text = prefix .. tostring(info.displayName or npc.Name) .. hpTxt .. distTxt
                                         d.name.Color = col
                                         d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
                                         d.name.Visible = true
@@ -1748,6 +2017,34 @@ local function RenderESP()
         end
 
         if Config.ESP_Loot then
+            for obj, info in pairs(GoldBarCache) do
+                if obj.Parent and info.pos then
+                    local dist = (info.pos - my).Magnitude
+                    local d = drawings[obj]
+                    if dist <= Config.MaxLootDist then
+                        local color = rgb(C.GoldBar)
+                        EnsureHighlight(obj, color)
+                        local sp, onScreen = ScreenPos(info.pos + Vector3.new(0, 1, 0))
+                        if onScreen then
+                            seenFrame[obj] = true
+                            d = EnsureDrawings(obj)
+                            if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
+                            if d.name then
+                                local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
+                                d.name.Text = "[GOLD] " .. tostring(info.name or obj.Name) .. distTxt
+                                d.name.Color = color
+                                d.name.Position = sp
+                                d.name.Visible = true
+                            end
+                        else
+                            HideEntityDrawings(d)
+                        end
+                    else
+                        HideEntityDrawings(d)
+                    end
+                end
+            end
+
             for obj, info in pairs(LootCache) do
                 if obj.Parent and info.pos then
                     local dist = (info.pos - my).Magnitude
@@ -1762,8 +2059,7 @@ local function RenderESP()
                             if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                             if d.name then
                                 local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                local catTxt = string.upper(tostring(info.category or "LOOT"))
-                                d.name.Text = "[" .. catTxt .. "] " .. tostring(info.name or obj.Name) .. distTxt
+                                d.name.Text = "[" .. string.upper(info.category or "LOOT") .. "] " .. tostring(info.name or obj.Name) .. distTxt
                                 d.name.Color = color
                                 d.name.Position = sp
                                 d.name.Visible = true
@@ -1793,7 +2089,7 @@ local function RenderESP()
                             if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                             if d.name then
                                 local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                d.name.Text = "[EXPLOSIVO] " .. tostring(info.name or obj.Name) .. distTxt
+                                d.name.Text = "[PROP] " .. tostring(info.name or obj.Name) .. distTxt
                                 d.name.Color = color
                                 d.name.Position = sp
                                 d.name.Visible = true
@@ -1807,849 +2103,64 @@ local function RenderESP()
                 end
             end
         end
+
+        -- Limpar drawings de entidades que saíram da tela/frame
+        for obj, d in pairs(drawings) do
+            if not seenFrame[obj] then
+                HideEntityDrawings(d)
+            end
+        end
     end)
 
     if not ok then
-        errorCooldown = now + 1.0
+        errorCooldown = now + 1
         warn("[CHINON HUB] RenderESP erro: " .. tostring(err))
     end
 
-    local deadObjs = {}
-    for obj, _ in pairs(drawings) do
-        if not obj or not obj.Parent then table.insert(deadObjs, obj) end
-    end
-    for _, obj in ipairs(deadObjs) do
-        local d = drawings[obj]
-        if d then
-            for _, inst in pairs(d) do
-                if type(inst) == "table" then
-                    for _, ln in ipairs(inst) do pcall(function() ln:Remove() end) end
-                else
-                    pcall(function() inst:Remove() end)
-                end
-            end
-        end
-        drawings[obj] = nil
-    end
-
-    for obj, d in pairs(drawings) do
-        if not seenFrame[obj] or not obj.Parent then
-            HideEntityDrawings(d)
-        end
-    end
-    for obj, _ in pairs(highlights) do
-        if not seenFrame[obj] or not obj.Parent then RemoveHighlight(obj) end
-    end
+    UpdateRadar()
+    UpdateFOVCircle()
 end
+
+RunService:BindToRenderStep("ChinonESP", Enum.RenderPriority.Camera.Value + 1, RenderESP)
 
 -- ============================================================
--- UI
+-- EXPORTS
 -- ============================================================
-local playerGui = LP:WaitForChild("PlayerGui")
-local Gui = Instance.new("ScreenGui")
-Gui.Name = "ChinonHubTWW"
-Gui.ResetOnSpawn = false
-Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-Gui.DisplayOrder = 60
-Gui.Parent = playerGui
-
-local Main = Instance.new("Frame")
-Main.Name = "Main"
-Main.Size = UDim2.new(0, 780, 0, 580)
-Main.Position = UDim2.new(0.5, -390, 0.5, -290)
-Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
-Main.BorderSizePixel = 0
-Main.Active = true
-Main.ClipsDescendants = true
-Main.Parent = Gui
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
-local strokeMain = Instance.new("UIStroke")
-strokeMain.Color = Color3.fromRGB(44, 44, 54)
-strokeMain.Thickness = 1
-strokeMain.Parent = Main
-
-local dragTarget, dragStart, dragOrigin = nil, nil, nil
-UIS.InputChanged:Connect(function(i)
-    if dragTarget and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-        local d = i.Position - dragStart
-        dragTarget.Position = UDim2.new(dragOrigin.X.Scale, dragOrigin.X.Offset + d.X, dragOrigin.Y.Scale, dragOrigin.Y.Offset + d.Y)
-    end
-end)
-UIS.InputEnded:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-        dragTarget = nil
-    end
-end)
-
-local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 56)
-TopBar.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
-TopBar.BorderSizePixel = 0
-TopBar.Active = true
-TopBar.Parent = Main
-Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 12)
-TopBar.InputBegan:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-        dragTarget = Main; dragStart = i.Position; dragOrigin = Main.Position
-    end
-end)
-
-local Logo = Instance.new("Frame")
-Logo.Size = UDim2.new(0, 36, 0, 36); Logo.Position = UDim2.new(0, 12, 0, 10)
-Logo.BackgroundColor3 = Color3.fromRGB(38, 14, 16); Logo.BorderSizePixel = 0; Logo.Parent = TopBar
-Instance.new("UICorner", Logo).CornerRadius = UDim.new(0, 8)
-local strokeLogo = Instance.new("UIStroke"); strokeLogo.Color = Color3.fromRGB(230, 45, 55); strokeLogo.Thickness = 1.5; strokeLogo.Parent = Logo
-local LogoTxt = Instance.new("TextLabel")
-LogoTxt.Size = UDim2.new(1, 0, 1, 0); LogoTxt.BackgroundTransparency = 1
-LogoTxt.Text = "C"; LogoTxt.TextColor3 = Color3.fromRGB(230, 45, 55); LogoTxt.Font = Enum.Font.GothamBlack; LogoTxt.TextSize = 20; LogoTxt.Parent = Logo
-
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(0, 300, 0, 24); Title.Position = UDim2.new(0.5, -150, 0, 9)
-Title.BackgroundTransparency = 1; Title.Text = "CHINON HUB"
-Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamBlack; Title.TextSize = 19; Title.Parent = TopBar
-
-local SubTitle = Instance.new("TextLabel")
-SubTitle.Size = UDim2.new(0, 320, 0, 14); SubTitle.Position = UDim2.new(0.5, -160, 0, 33)
-SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.6"
-SubTitle.TextColor3 = Color3.fromRGB(180, 50, 58); SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
-
-local HubBtn = Instance.new("TextButton")
-HubBtn.Size = UDim2.new(0, 60, 0, 28); HubBtn.Position = UDim2.new(1, -138, 0, 14)
-HubBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); HubBtn.Text = "HUB"
-HubBtn.TextColor3 = Color3.fromRGB(235, 235, 240); HubBtn.Font = Enum.Font.GothamBold; HubBtn.TextSize = 11
-HubBtn.AutoButtonColor = false; HubBtn.Parent = TopBar
-Instance.new("UICorner", HubBtn).CornerRadius = UDim.new(0, 6)
-
-local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.new(0, 28, 0, 28); MinBtn.Position = UDim2.new(1, -72, 0, 14)
-MinBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); MinBtn.Text = "—"
-MinBtn.TextColor3 = Color3.fromRGB(235, 235, 240); MinBtn.Font = Enum.Font.GothamBold; MinBtn.TextSize = 13
-MinBtn.AutoButtonColor = false; MinBtn.Parent = TopBar
-Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
-
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 28, 0, 28); CloseBtn.Position = UDim2.new(1, -40, 0, 14)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(190, 40, 45); CloseBtn.Text = "×"
-CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255); CloseBtn.Font = Enum.Font.GothamBlack; CloseBtn.TextSize = 16
-CloseBtn.AutoButtonColor = false; CloseBtn.Parent = TopBar
-Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
-
-local Sidebar = Instance.new("Frame")
-Sidebar.Size = UDim2.new(0, 156, 1, -56); Sidebar.Position = UDim2.new(0, 0, 0, 56)
-Sidebar.BackgroundColor3 = Color3.fromRGB(14, 14, 17); Sidebar.BorderSizePixel = 0; Sidebar.Parent = Main
-
-local Tabs = {
-    { key = "AIMBOT", label = "Aimbot" },
-    { key = "ESP",    label = "Visual / ESP" },
-    { key = "MUNDO",  label = "Mundo" },
-    { key = "MODS",   label = "Player / Combat" },
-    { key = "DIAG",   label = "Diag NPC/Loot" },
-    { key = "COR",    label = "Cor / RGB" },
-    { key = "CONFIG", label = "Config" },
-}
-local TabButtons, Pages = {}, {}
-
-local function SelectTab(key)
-    for k, page in pairs(Pages) do page.Visible = (k == key) end
-    for k, btn in pairs(TabButtons) do
-        local active = (k == key)
-        btn.BackgroundColor3 = active and Color3.fromRGB(42, 16, 20) or Color3.fromRGB(20, 20, 24)
-        btn.TextColor3 = active and Color3.fromRGB(235, 55, 65) or Color3.fromRGB(210, 210, 220)
-        local bar = btn:FindFirstChild("ActiveBar")
-        if bar then bar.Visible = active end
-    end
+_G._ChinonTWW_OpenMenu = function()
+    -- UI do TWW é gerenciada pelo hub; aqui só garante que o script está vivo
 end
 
-for i, tab in ipairs(Tabs) do
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, -16, 0, 36); btn.Position = UDim2.new(0, 8, 0, 10 + (i - 1) * 42)
-    btn.BackgroundColor3 = Color3.fromRGB(20, 20, 24); btn.Text = "   " .. tab.label
-    btn.TextColor3 = Color3.fromRGB(210, 210, 220); btn.Font = Enum.Font.GothamBold; btn.TextSize = 12
-    btn.TextXAlignment = Enum.TextXAlignment.Left; btn.AutoButtonColor = false; btn.Parent = Sidebar
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
-    local bar = Instance.new("Frame")
-    bar.Name = "ActiveBar"; bar.Size = UDim2.new(0, 3, 0, 18); bar.Position = UDim2.new(0, 4, 0.5, -9)
-    bar.BackgroundColor3 = Color3.fromRGB(235, 55, 65); bar.BorderSizePixel = 0; bar.Visible = false; bar.Parent = btn
-    btn.MouseButton1Click:Connect(function() SelectTab(tab.key) end)
-    TabButtons[tab.key] = btn
-
-    local page = Instance.new("ScrollingFrame")
-    page.Size = UDim2.new(1, -170, 1, -68); page.Position = UDim2.new(0, 160, 0, 60)
-    page.BackgroundTransparency = 1; page.BorderSizePixel = 0; page.Visible = false
-    page.ScrollBarThickness = 3; page.ScrollBarImageColor3 = Color3.fromRGB(235, 55, 65)
-    page.CanvasSize = UDim2.new(0, 0, 0, 0); page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    page.Parent = Main
-    Pages[tab.key] = page
+_G._ChinonTWW_SetVisible = function(v)
+    -- TWW não tem UI própria neste build; o hub controla visibilidade
 end
 
-local activeSlider = nil
-UIS.InputChanged:Connect(function(i)
-    if activeSlider and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-        activeSlider.update(i)
-    end
-end)
-UIS.InputEnded:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-        activeSlider = nil
-    end
-end)
-
-local function MakeCard(parent, title, x, y, w, h)
-    local c = Instance.new("Frame")
-    c.Size = UDim2.new(0, w, 0, h); c.Position = UDim2.new(0, x, 0, y)
-    c.BackgroundColor3 = Color3.fromRGB(18, 18, 22); c.BorderSizePixel = 0; c.Parent = parent
-    Instance.new("UICorner", c).CornerRadius = UDim.new(0, 10)
-    local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(38, 38, 46); s.Thickness = 1; s.Parent = c
-    local dot = Instance.new("Frame")
-    dot.Size = UDim2.new(0, 6, 0, 6); dot.Position = UDim2.new(0, 12, 0, 13)
-    dot.BackgroundColor3 = Color3.fromRGB(235, 55, 65); dot.BorderSizePixel = 0; dot.Parent = c
-    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
-    local t = Instance.new("TextLabel")
-    t.Size = UDim2.new(1, -26, 0, 16); t.Position = UDim2.new(0, 24, 0, 8)
-    t.BackgroundTransparency = 1; t.Text = string.upper(title)
-    t.TextColor3 = Color3.fromRGB(155, 155, 170); t.Font = Enum.Font.GothamBold; t.TextSize = 10
-    t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = c
-    return c
-end
-
-local function AddRowSwitch(parent, text, sub, y, state, onChange)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -58, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
-    lbl.BackgroundTransparency = 1; lbl.Text = text
-    lbl.TextColor3 = Color3.fromRGB(232, 232, 238); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = parent
-    if sub and #sub > 0 then
-        local sl = Instance.new("TextLabel")
-        sl.Size = UDim2.new(1, -58, 0, 12); sl.Position = UDim2.new(0, 12, 0, y + 14)
-        sl.BackgroundTransparency = 1; sl.Text = sub
-        sl.TextColor3 = Color3.fromRGB(115, 115, 128); sl.Font = Enum.Font.Gotham; sl.TextSize = 9
-        sl.TextXAlignment = Enum.TextXAlignment.Left; sl.Parent = parent
-    end
-    local track = Instance.new("Frame")
-    track.Size = UDim2.new(0, 36, 0, 18); track.Position = UDim2.new(1, -46, 0, y + 2)
-    track.BackgroundColor3 = state and Color3.fromRGB(235, 55, 65) or Color3.fromRGB(45, 45, 52)
-    track.BorderSizePixel = 0; track.Parent = parent
-    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 14, 0, 14); knob.Position = UDim2.new(0, state and 20 or 2, 0, 2)
-    knob.BackgroundColor3 = Color3.fromRGB(250, 250, 255); knob.BorderSizePixel = 0; knob.Parent = track
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 1, 0); btn.BackgroundTransparency = 1; btn.Text = ""; btn.Parent = track
-    local on = state
-    btn.MouseButton1Click:Connect(function()
-        on = not on
-        track.BackgroundColor3 = on and Color3.fromRGB(235, 55, 65) or Color3.fromRGB(45, 45, 52)
-        knob.Position = UDim2.new(0, on and 20 or 2, 0, 2)
-        if onChange then onChange(on) end
-    end)
-end
-
-local function AddRowSlider(parent, text, y, min, max, value, decimals, onChange)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -100, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
-    lbl.BackgroundTransparency = 1; lbl.Text = text
-    lbl.TextColor3 = Color3.fromRGB(232, 232, 238); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = parent
-
-    local fmt = "%.0f"
-    if (decimals or 0) == 1 then fmt = "%.1f"
-    elseif (decimals or 0) == 2 then fmt = "%.2f"
-    elseif (decimals or 0) == 3 then fmt = "%.3f" end
-
-    local pill = Instance.new("TextBox")
-    pill.Size = UDim2.new(0, 58, 0, 20); pill.Position = UDim2.new(1, -68, 0, y - 1)
-    pill.BackgroundColor3 = Color3.fromRGB(34, 20, 22); pill.BorderSizePixel = 0
-    pill.Text = string.format(fmt, value); pill.TextColor3 = Color3.fromRGB(245, 95, 105)
-    pill.Font = Enum.Font.GothamBold; pill.TextSize = 10; pill.Parent = parent
-    Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 5)
-    pill.ClearTextOnFocus = false
-
-    local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -24, 0, 5); bar.Position = UDim2.new(0, 12, 0, y + 22)
-    bar.BackgroundColor3 = Color3.fromRGB(38, 38, 46); bar.BorderSizePixel = 0; bar.Active = true; bar.Parent = parent
-    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-
-    local ratio = math.clamp((value - min) / math.max(max - min, 0.0001), 0, 1)
-    local fill = Instance.new("Frame")
-    fill.Size = UDim2.new(ratio, 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(235, 55, 65)
-    fill.BorderSizePixel = 0; fill.Parent = bar
-    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 10, 0, 10); knob.Position = UDim2.new(ratio, -5, 0.5, -5)
-    knob.BackgroundColor3 = Color3.fromRGB(250, 250, 255); knob.BorderSizePixel = 0; knob.Parent = bar
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-
-    local function applyValue(val)
-        val = math.clamp(tonumber(val) or value, min, max)
-        fill.Size = UDim2.new((val - min) / math.max(max - min, 0.0001), 0, 1, 0)
-        knob.Position = UDim2.new((val - min) / math.max(max - min, 0.0001), -5, 0.5, -5)
-        pill.Text = string.format(fmt, val)
-        if onChange then onChange(val) end
-    end
-
-    bar.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            activeSlider = {
-                update = function(m)
-                    local rel = math.clamp((m.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-                    applyValue(min + (max - min) * rel)
-                end
-            }
-        end
-    end)
-    pill.FocusLost:Connect(function() applyValue(pill.Text) end)
-end
-
-local function AddCycleButton(parent, text, y, options, current, onChange)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(0.55, 0, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
-    lbl.BackgroundTransparency = 1; lbl.Text = text
-    lbl.TextColor3 = Color3.fromRGB(232, 232, 238); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = parent
-    local idx = 1
-    for i, opt in ipairs(options) do if opt == current then idx = i; break end end
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 96, 0, 24); btn.Position = UDim2.new(1, -106, 0, y - 2)
-    btn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); btn.Text = options[idx]
-    btn.TextColor3 = Color3.fromRGB(235, 235, 240); btn.Font = Enum.Font.GothamBold; btn.TextSize = 10
-    btn.AutoButtonColor = false; btn.Parent = parent
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-    btn.MouseButton1Click:Connect(function()
-        idx = idx + 1; if idx > #options then idx = 1 end
-        btn.Text = options[idx]
-        if onChange then onChange(options[idx]) end
-    end)
-end
-
--- PAGINA AIMBOT
-local aimPage = Pages["AIMBOT"]
-local cA1 = MakeCard(aimPage, "AIMBOT", 0, 0, 288, 320)
-AddRowSwitch(cA1, "Ativar Aimbot", "Liga ou desliga", 32, Config.AimbotEnabled, function(v) Config.AimbotEnabled = v end)
-AddCycleButton(cA1, "Osso do Aimbot", 68, { "Head", "UpperTorso", "Torso", "HumanoidRootPart" }, Config.AimbotHitPart, function(v) Config.AimbotHitPart = v end)
-AddRowSlider(cA1, "Suavizacao Aimbot", 102, 0, 10, Config.AimbotSmooth, 3, function(v) Config.AimbotSmooth = v end)
-AddRowSwitch(cA1, "Controle de Recoil", "Compensa subida", 144, Config.AimbotRecoilControl, function(v) Config.AimbotRecoilControl = v end)
-AddRowSwitch(cA1, "Visivel Apenas", "Raycast", 184, Config.AimbotVisibleOnly, function(v) Config.AimbotVisibleOnly = v end)
-AddRowSwitch(cA1, "Ignorar Morto", "", 220, Config.AimbotIgnoreDead, function(v) Config.AimbotIgnoreDead = v end)
-AddRowSwitch(cA1, "Excluir Amigo", "", 254, Config.AimbotExcludeFriends, function(v) Config.AimbotExcludeFriends = v end)
-AddRowSwitch(cA1, "Alvo Player", "", 288, Config.AimbotPlayers, function(v) Config.AimbotPlayers = v end)
-
-local cA2 = MakeCard(aimPage, "MIRA AIMBOT", 300, 0, 288, 320)
-local kbLbl = Instance.new("TextLabel")
-kbLbl.Size = UDim2.new(0.55, 0, 0, 16); kbLbl.Position = UDim2.new(0, 12, 0, 32)
-kbLbl.BackgroundTransparency = 1; kbLbl.Text = "Tecla Mira Aimbot"
-kbLbl.TextColor3 = Color3.fromRGB(232, 232, 238); kbLbl.Font = Enum.Font.GothamBold; kbLbl.TextSize = 12
-kbLbl.TextXAlignment = Enum.TextXAlignment.Left; kbLbl.Parent = cA2
-
-local kbBtn = Instance.new("TextButton")
-kbBtn.Size = UDim2.new(0, 96, 0, 24); kbBtn.Position = UDim2.new(1, -106, 0, 30)
-kbBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); kbBtn.Text = Config.AimbotKey
-kbBtn.TextColor3 = Color3.fromRGB(235, 235, 240); kbBtn.Font = Enum.Font.GothamBold; kbBtn.TextSize = 10
-kbBtn.AutoButtonColor = false; kbBtn.Parent = cA2
-Instance.new("UICorner", kbBtn).CornerRadius = UDim.new(0, 5)
-
-AddRowSwitch(cA2, "Mostrar FOV", "Circulo de alcance", 68, Config.ShowFOV, function(v) Config.ShowFOV = v end)
-AddRowSlider(cA2, "Raio FOV", 104, 20, 400, Config.AimbotFOV, 0, function(v) Config.AimbotFOV = v end)
-AddRowSlider(cA2, "Distancia Max", 144, 50, 1200, Config.AimbotMaxDist, 0, function(v) Config.AimbotMaxDist = v end)
-AddRowSwitch(cA2, "Alvo Animal", "", 186, Config.AimbotAnimals, function(v) Config.AimbotAnimals = v end)
-AddRowSwitch(cA2, "Alvo NPC / IA", "", 220, Config.AimbotNPC, function(v) Config.AimbotNPC = v end)
-
--- PAGINA ESP
-local espPage = Pages["ESP"]
-local espTitle = Instance.new("TextLabel")
-espTitle.Size = UDim2.new(1, -24, 0, 28); espTitle.Position = UDim2.new(0, 12, 0, 4)
-espTitle.BackgroundTransparency = 1; espTitle.Text = "ESP / VISUAL"
-espTitle.TextColor3 = Color3.fromRGB(245, 85, 95); espTitle.Font = Enum.Font.GothamBlack; espTitle.TextSize = 20
-espTitle.TextXAlignment = Enum.TextXAlignment.Left; espTitle.Parent = espPage
-
-local subPlayer = Instance.new("TextLabel")
-subPlayer.Size = UDim2.new(1, -24, 0, 18); subPlayer.Position = UDim2.new(0, 12, 0, 36)
-subPlayer.BackgroundTransparency = 1; subPlayer.Text = "— JOGADOR"
-subPlayer.TextColor3 = Color3.fromRGB(200, 200, 210); subPlayer.Font = Enum.Font.GothamBold; subPlayer.TextSize = 13
-subPlayer.TextXAlignment = Enum.TextXAlignment.Left; subPlayer.Parent = espPage
-
-local cV1 = MakeCard(espPage, "Player ESP", 0, 58, 288, 330)
-AddRowSwitch(cV1, "ESP Player", "Cor por time", 28, Config.ESP_Players, function(v) Config.ESP_Players = v end)
-AddRowSwitch(cV1, "Box", "Retangulo", 58, Config.ESP_Box, function(v) Config.ESP_Box = v end)
-AddRowSwitch(cV1, "Box Fill", "Preenchimento (cor da entidade)", 88, Config.ESP_BoxFill, function(v) Config.ESP_BoxFill = v end)
-AddRowSwitch(cV1, "Head Circle", "Circulo cabeca", 118, Config.ESP_HeadCircle, function(v) Config.ESP_HeadCircle = v end)
-AddRowSwitch(cV1, "Head Point", "Ponto cabeca", 148, Config.ESP_HeadPoint, function(v) Config.ESP_HeadPoint = v end)
-AddRowSwitch(cV1, "Bones", "Esqueleto", 178, Config.ESP_Bones, function(v) Config.ESP_Bones = v end)
-AddRowSwitch(cV1, "Tracers", "Linhas de mira", 208, Config.ESP_Tracers, function(v) Config.ESP_Tracers = v end)
-AddCycleButton(cV1, "Tracer Origem", 244, { "Bottom", "Top" }, Config.TracerFrom, function(v) Config.TracerFrom = v end)
-AddRowSlider(cV1, "Dist. Max Player", 282, 100, 2000, Config.MaxPlayerDist, 0, function(v) Config.MaxPlayerDist = v end)
-
-local cV2 = MakeCard(espPage, "Player Info", 300, 58, 288, 210)
-AddRowSwitch(cV2, "Mostrar Vida", "", 28, Config.ESP_Health, function(v) Config.ESP_Health = v end)
-AddRowSwitch(cV2, "Mostrar Distancia", "", 58, Config.ESP_Distance, function(v) Config.ESP_Distance = v end)
-AddRowSwitch(cV2, "Chams (Highlight)", "", 88, Config.ESP_Chams, function(v) Config.ESP_Chams = v; if not v then for o, _ in pairs(highlights) do RemoveHighlight(o) end end end)
-AddRowSwitch(cV2, "Fullbright", "", 118, Config.Fullbright, function(v) Config.Fullbright = v; ApplyLighting(true) end)
-AddRowSwitch(cV2, "No Fog", "", 148, Config.NoFog, function(v) Config.NoFog = v; ApplyLighting(true) end)
-
-local subNPC = Instance.new("TextLabel")
-subNPC.Size = UDim2.new(1, -24, 0, 18); subNPC.Position = UDim2.new(0, 12, 0, 404)
-subNPC.BackgroundTransparency = 1; subNPC.Text = "— NPC / IA"
-subNPC.TextColor3 = Color3.fromRGB(200, 200, 210); subNPC.Font = Enum.Font.GothamBold; subNPC.TextSize = 13
-subNPC.TextXAlignment = Enum.TextXAlignment.Left; subNPC.Parent = espPage
-
-local cV3 = MakeCard(espPage, "NPC ESP", 0, 426, 288, 160)
-AddRowSwitch(cV3, "ESP NPC", "Lojistas / passivos", 28, Config.ESP_NPC, function(v) Config.ESP_NPC = v end)
-AddRowSwitch(cV3, "ESP NPC IA", "Inimigos que atiram", 60, Config.ESP_NPCAI, function(v) Config.ESP_NPCAI = v end)
-AddRowSlider(cV3, "Dist. Max NPC", 94, 100, 1500, Config.MaxNPCDist, 0, function(v) Config.MaxNPCDist = v end)
-
-local cV4 = MakeCard(espPage, "Team Color", 300, 426, 288, 100)
-AddRowSwitch(cV4, "Cor por Time", "Deteccao automatica de papel", 28, Config.Colors.TeamColorEnabled, function(v) Config.Colors.TeamColorEnabled = v end)
-
-local subAnimal = Instance.new("TextLabel")
-subAnimal.Size = UDim2.new(1, -24, 0, 18); subAnimal.Position = UDim2.new(0, 12, 0, 598)
-subAnimal.BackgroundTransparency = 1; subAnimal.Text = "— ANIMAL / CAVALO"
-subAnimal.TextColor3 = Color3.fromRGB(200, 200, 210); subAnimal.Font = Enum.Font.GothamBold; subAnimal.TextSize = 13
-subAnimal.TextXAlignment = Enum.TextXAlignment.Left; subAnimal.Parent = espPage
-
-local cV5 = MakeCard(espPage, "Animal ESP", 0, 620, 288, 220)
-AddRowSwitch(cV5, "ESP Animal", "Geral", 28, Config.ESP_Animals, function(v) Config.ESP_Animals = v end)
-AddRowSwitch(cV5, "Animal Lendario", "★ Destaque", 58, Config.ESP_Legendary, function(v) Config.ESP_Legendary = v end)
-AddRowSwitch(cV5, "Cavalo", "🐎", 88, Config.ESP_Horse, function(v) Config.ESP_Horse = v end)
-AddRowSwitch(cV5, "Animal Normal", "", 118, Config.ESP_NormalAnimal, function(v) Config.ESP_NormalAnimal = v end)
-AddRowSlider(cV5, "Dist. Max Animal", 152, 200, 3000, Config.MaxAnimalDist, 0, function(v) Config.MaxAnimalDist = v end)
-
--- PAGINA MUNDO
-local worldPage = Pages["MUNDO"]
-local worldTitle = Instance.new("TextLabel")
-worldTitle.Size = UDim2.new(1, -24, 0, 28); worldTitle.Position = UDim2.new(0, 12, 0, 4)
-worldTitle.BackgroundTransparency = 1; worldTitle.Text = "MUNDO / ITENS"
-worldTitle.TextColor3 = Color3.fromRGB(245, 85, 95); worldTitle.Font = Enum.Font.GothamBlack; worldTitle.TextSize = 20
-worldTitle.TextXAlignment = Enum.TextXAlignment.Left; worldTitle.Parent = worldPage
-
-local cW1 = MakeCard(worldPage, "MINERIO / ITENS", 0, 40, 288, 300)
-AddRowSwitch(cW1, "ESP Minerio", "Veios", 28, Config.ESP_Ores, function(v) Config.ESP_Ores = v end)
-AddRowSlider(cW1, "Dist. Max Minerio", 60, 100, 2000, Config.MaxOreDist, 0, function(v) Config.MaxOreDist = v end)
-AddRowSwitch(cW1, "ESP Dinheiro", "MoneyBag / cash", 100, Config.ESP_Money, function(v) Config.ESP_Money = v end)
-AddRowSlider(cW1, "Dist. Max Dinheiro", 132, 100, 1500, Config.MaxMoneyDist, 0, function(v) Config.MaxMoneyDist = v end)
-AddRowSwitch(cW1, "ESP Bounty", "BountyBag", 172, Config.ESP_Bounty, function(v) Config.ESP_Bounty = v end)
-AddRowSlider(cW1, "Dist. Max Bounty", 204, 100, 1500, Config.MaxBountyDist, 0, function(v) Config.MaxBountyDist = v end)
-AddRowSwitch(cW1, "ESP Item Chao", "Pelos / dentes / carnes / loot", 244, Config.ESP_Loot, function(v) Config.ESP_Loot = v end)
-AddRowSlider(cW1, "Dist. Max Item", 274, 100, 1500, Config.MaxLootDist, 0, function(v) Config.MaxLootDist = v end)
-
-local cW2 = MakeCard(worldPage, "THUNDERSTRUCK / RADAR", 300, 40, 288, 260)
-AddRowSwitch(cW2, "Thunderstruck", "⚡ Evento raro", 28, Config.ESP_Thunder, function(v) Config.ESP_Thunder = v end)
-AddRowSwitch(cW2, "Radar Ativo", "", 60, Config.RadarEnabled, function(v) Config.RadarEnabled = v end)
-AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v) Config.RadarSize = v end)
-AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
-AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
-
-local cW3 = MakeCard(worldPage, "PROPS / EXPLOSIVOS", 0, 356, 288, 140)
-AddRowSwitch(cW3, "ESP Barris Explosivos", "Barrel / TNT / Bombs", 28, Config.ESP_Props, function(v) Config.ESP_Props = v end)
-AddRowSlider(cW3, "Dist. Max Prop", 62, 100, 2000, Config.MaxPropDist, 0, function(v) Config.MaxPropDist = v end)
-
--- PAGINA MODS
-local modsPage = Pages["MODS"]
-local modsTitle = Instance.new("TextLabel")
-modsTitle.Size = UDim2.new(1, -24, 0, 28); modsTitle.Position = UDim2.new(0, 12, 0, 4)
-modsTitle.BackgroundTransparency = 1; modsTitle.Text = "PLAYER / COMBAT"
-modsTitle.TextColor3 = Color3.fromRGB(245, 85, 95); modsTitle.Font = Enum.Font.GothamBlack; modsTitle.TextSize = 20
-modsTitle.TextXAlignment = Enum.TextXAlignment.Left; modsTitle.Parent = modsPage
-
-local cM1 = MakeCard(modsPage, "Player · Character", 0, 40, 288, 180)
-AddRowSwitch(cM1, "Infinite Stamina", "", 28, Config.InfiniteStamina, function(v) Config.InfiniteStamina = v end)
-AddRowSwitch(cM1, "No Fall Damage", "", 64, Config.NoFallDamage, function(v) Config.NoFallDamage = v end)
-AddRowSwitch(cM1, "NoRagdoll", "Impede ragdoll local", 100, Config.NoRagdoll, function(v) Config.NoRagdoll = v end)
-
-local cM2 = MakeCard(modsPage, "Combat · Weaponry", 300, 40, 288, 220)
-AddRowSwitch(cM2, "Infinite Ammo", "", 28, Config.InfiniteAmmo, function(v) Config.InfiniteAmmo = v end)
-AddRowSwitch(cM2, "Instant Reload", "", 58, Config.InstantReload, function(v) Config.InstantReload = v end)
-AddRowSwitch(cM2, "No Recoil", "", 88, Config.NoRecoil, function(v) Config.NoRecoil = v end)
-AddRowSwitch(cM2, "No Spread", "", 118, Config.NoSpread, function(v) Config.NoSpread = v end)
-AddRowSwitch(cM2, "No Fire Rate Delay", "", 148, Config.NoFireRateDelay, function(v) Config.NoFireRateDelay = v end)
-
-local cM3 = MakeCard(modsPage, "Combat · Aiming", 0, 240, 288, 140)
-AddRowSwitch(cM3, "Silent Aim", "Sem mover a camera", 28, Config.SilentAim, function(v) Config.SilentAim = v end)
-AddRowSwitch(cM3, "Aim Assist", "Suaviza mira no alvo", 64, Config.AimAssist, function(v) Config.AimAssist = v end)
-
--- PAGINA DIAG
-local diagPage = Pages["DIAG"]
-local diagTitle = Instance.new("TextLabel")
-diagTitle.Size = UDim2.new(1, -24, 0, 28); diagTitle.Position = UDim2.new(0, 12, 0, 4)
-diagTitle.BackgroundTransparency = 1; diagTitle.Text = "DIAGNOSTICO NPC / LOOT"
-diagTitle.TextColor3 = Color3.fromRGB(245, 85, 95); diagTitle.Font = Enum.Font.GothamBlack; diagTitle.TextSize = 20
-diagTitle.TextXAlignment = Enum.TextXAlignment.Left; diagTitle.Parent = diagPage
-
-local diagBox = Instance.new("TextBox")
-diagBox.Size = UDim2.new(1, -24, 0, 360); diagBox.Position = UDim2.new(0, 12, 0, 40)
-diagBox.BackgroundColor3 = Color3.fromRGB(18, 18, 22); diagBox.TextColor3 = Color3.fromRGB(235, 235, 240)
-diagBox.Font = Enum.Font.Code; diagBox.TextSize = 10; diagBox.TextWrapped = true
-diagBox.Text = "Clique em 'NPC' ou 'Itens' para gerar o diagnostico."
-diagBox.Parent = diagPage
-Instance.new("UICorner", diagBox).CornerRadius = UDim.new(0, 6)
-
-local diagScanNPC = Instance.new("TextButton")
-diagScanNPC.Size = UDim2.new(0, 110, 0, 30); diagScanNPC.Position = UDim2.new(0, 12, 0, 412)
-diagScanNPC.BackgroundColor3 = Color3.fromRGB(45, 180, 100); diagScanNPC.Text = "Escanear NPC"
-diagScanNPC.TextColor3 = Color3.fromRGB(255, 255, 255); diagScanNPC.Font = Enum.Font.GothamBold; diagScanNPC.TextSize = 11
-diagScanNPC.AutoButtonColor = false; diagScanNPC.Parent = diagPage
-Instance.new("UICorner", diagScanNPC).CornerRadius = UDim.new(0, 6)
-
-local diagScanLoot = Instance.new("TextButton")
-diagScanLoot.Size = UDim2.new(0, 110, 0, 30); diagScanLoot.Position = UDim2.new(0, 130, 0, 412)
-diagScanLoot.BackgroundColor3 = Color3.fromRGB(200, 130, 30); diagScanLoot.Text = "Escanear Itens"
-diagScanLoot.TextColor3 = Color3.fromRGB(255, 255, 255); diagScanLoot.Font = Enum.Font.GothamBold; diagScanLoot.TextSize = 11
-diagScanLoot.AutoButtonColor = false; diagScanLoot.Parent = diagPage
-Instance.new("UICorner", diagScanLoot).CornerRadius = UDim.new(0, 6)
-
-local diagCopy = Instance.new("TextButton")
-diagCopy.Size = UDim2.new(0, 110, 0, 30); diagCopy.Position = UDim2.new(0, 248, 0, 412)
-diagCopy.BackgroundColor3 = Color3.fromRGB(50, 115, 185); diagCopy.Text = "Copiar"
-diagCopy.TextColor3 = Color3.fromRGB(255, 255, 255); diagCopy.Font = Enum.Font.GothamBold; diagCopy.TextSize = 11
-diagCopy.AutoButtonColor = false; diagCopy.Parent = diagPage
-Instance.new("UICorner", diagCopy).CornerRadius = UDim.new(0, 6)
-
-local diagLast = ""
-diagScanNPC.MouseButton1Click:Connect(function()
-    task.spawn(function()
-        task.wait(0.3)
-        diagLast = DiagnoseNPCs()
-        diagBox.Text = diagLast
-        print(diagLast)
-    end)
-end)
-diagScanLoot.MouseButton1Click:Connect(function()
-    task.spawn(function()
-        task.wait(0.3)
-        diagLast = DiagnoseDropped()
-        diagBox.Text = diagLast
-        print(diagLast)
-    end)
-end)
-diagCopy.MouseButton1Click:Connect(function()
-    if #diagLast > 0 and type(setclipboard) == "function" then
-        pcall(setclipboard, diagLast)
-        print("[CHINON HUB] Diagnostico copiado para o clipboard.")
-    end
-end)
-
--- PAGINA COR
-local colorPage = Pages["COR"]
-local colorTitle = Instance.new("TextLabel")
-colorTitle.Size = UDim2.new(1, -24, 0, 28); colorTitle.Position = UDim2.new(0, 12, 0, 4)
-colorTitle.BackgroundTransparency = 1; colorTitle.Text = "CORES RGB"
-colorTitle.TextColor3 = Color3.fromRGB(245, 85, 95); colorTitle.Font = Enum.Font.GothamBlack; colorTitle.TextSize = 20
-colorTitle.TextXAlignment = Enum.TextXAlignment.Left; colorTitle.Parent = colorPage
-
-local colorKeys = {
-    { key = "Outlaw", label = "Bandido" },
-    { key = "Officer", label = "Oficial" },
-    { key = "Citizen", label = "Cidadao" },
-    { key = "Doctor", label = "Doutor" },
-    { key = "Hitman", label = "Hitman" },
-    { key = "PlayerDefault", label = "Player Padrao" },
-    { key = "Legendary", label = "Lendario" },
-    { key = "Thunder", label = "Thunder" },
-    { key = "NormalAnimal", label = "Animal Normal" },
-    { key = "Horse", label = "Cavalo" },
-    { key = "NPC", label = "NPC" },
-    { key = "NPCAI", label = "NPC IA" },
-    { key = "Ore", label = "Minerio" },
-    { key = "Loot", label = "Loot" },
-    { key = "Money", label = "Dinheiro" },
-    { key = "Bounty", label = "Bounty" },
-    { key = "Prop", label = "Prop Explosivo" },
-    { key = "ChamsFill", label = "Chams" },
-    { key = "Box", label = "Box" },
-    { key = "BoxFill", label = "Box Fill" },
-    { key = "Head", label = "Head" },
-    { key = "FOV", label = "FOV" },
-    { key = "Radar", label = "Radar" },
-    { key = "RadarUser", label = "Radar User" },
-}
-
-local selectedColorIdx = 1
-local rgbPreview, rgbSliders = nil, {}
-
-local function refreshRGBControls()
-    local entry = colorKeys[selectedColorIdx]
-    if not entry then return end
-    local col = Config.Colors[entry.key] or { R = 255, G = 255, B = 255 }
-    if rgbPreview then rgbPreview.BackgroundColor3 = Color3.fromRGB(col.R, col.G, col.B) end
-    for ch, val in pairs({ R = col.R, G = col.G, B = col.B }) do
-        local s = rgbSliders[ch]
-        if s then
-            local ratio = math.clamp(val / 255, 0, 1)
-            s.fill.Size = UDim2.new(ratio, 0, 1, 0)
-            s.knob.Position = UDim2.new(ratio, -5, 0.5, -5)
-            s.pill.Text = tostring(val)
-        end
-    end
-end
-
-local cCol1 = MakeCard(colorPage, "SELECIONAR CATEGORIA", 0, 40, 288, 360)
-local catList = Instance.new("ScrollingFrame")
-catList.Size = UDim2.new(1, -20, 1, -36); catList.Position = UDim2.new(0, 10, 0, 30)
-catList.BackgroundTransparency = 1; catList.BorderSizePixel = 0; catList.ScrollBarThickness = 3
-catList.CanvasSize = UDim2.new(0, 0, 0, 0); catList.AutomaticCanvasSize = Enum.AutomaticSize.Y; catList.Parent = cCol1
-local catLayout = Instance.new("UIListLayout")
-catLayout.Padding = UDim.new(0, 4)
-catLayout.SortOrder = Enum.SortOrder.LayoutOrder
-catLayout.Parent = catList
-
-for i, entry in ipairs(colorKeys) do
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -4, 0, 26); b.BackgroundColor3 = Color3.fromRGB(25, 25, 31)
-    b.Text = entry.label; b.TextColor3 = Color3.fromRGB(225, 225, 235); b.Font = Enum.Font.GothamBold
-    b.TextSize = 11; b.AutoButtonColor = false; b.LayoutOrder = i; b.Parent = catList
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-    b.MouseButton1Click:Connect(function()
-        selectedColorIdx = i
-        refreshRGBControls()
-    end)
-end
-
-local cCol2 = MakeCard(colorPage, "AJUSTAR RGB", 300, 40, 288, 360)
-rgbPreview = Instance.new("Frame")
-rgbPreview.Size = UDim2.new(1, -24, 0, 36); rgbPreview.Position = UDim2.new(0, 12, 0, 30)
-rgbPreview.BackgroundColor3 = Color3.fromRGB(255, 255, 255); rgbPreview.BorderSizePixel = 0; rgbPreview.Parent = cCol2
-Instance.new("UICorner", rgbPreview).CornerRadius = UDim.new(0, 6)
-
-local function makeRGBSlider(ch, y)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(0, 20, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y + 2)
-    lbl.BackgroundTransparency = 1; lbl.Text = ch
-    lbl.TextColor3 = Color3.fromRGB(235, 235, 240); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.Parent = cCol2
-
-    local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -96, 0, 8); bar.Position = UDim2.new(0, 36, 0, y + 6)
-    bar.BackgroundColor3 = Color3.fromRGB(38, 38, 46); bar.BorderSizePixel = 0; bar.Active = true; bar.Parent = cCol2
-    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-
-    local fill = Instance.new("Frame")
-    fill.Size = UDim2.new(0.5, 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(235, 55, 65)
-    fill.BorderSizePixel = 0; fill.Parent = bar
-    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 10, 0, 10); knob.Position = UDim2.new(0.5, -5, 0.5, -5)
-    knob.BackgroundColor3 = Color3.fromRGB(250, 250, 255); knob.BorderSizePixel = 0; knob.Parent = bar
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-
-    local pill = Instance.new("TextBox")
-    pill.Size = UDim2.new(0, 42, 0, 20); pill.Position = UDim2.new(1, -48, 0, y)
-    pill.BackgroundColor3 = Color3.fromRGB(34, 20, 22); pill.BorderSizePixel = 0
-    pill.Text = "255"; pill.TextColor3 = Color3.fromRGB(245, 95, 105)
-    pill.Font = Enum.Font.GothamBold; pill.TextSize = 10; pill.Parent = cCol2
-    Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 5)
-
-    local function apply(val)
-        val = math.clamp(math.floor(tonumber(val) or 0), 0, 255)
-        local entry = colorKeys[selectedColorIdx]
-        Config.Colors[entry.key][ch] = val
-        fill.Size = UDim2.new(val / 255, 0, 1, 0)
-        knob.Position = UDim2.new(val / 255, -5, 0.5, -5)
-        pill.Text = tostring(val)
-        local col = Config.Colors[entry.key]
-        rgbPreview.BackgroundColor3 = Color3.fromRGB(col.R, col.G, col.B)
-    end
-
-    bar.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            activeSlider = {
-                update = function(m)
-                    local rel = math.clamp((m.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-                    apply(rel * 255)
-                end
-            }
-        end
-    end)
-    pill.FocusLost:Connect(function() apply(pill.Text) end)
-
-    rgbSliders[ch] = { fill = fill, knob = knob, pill = pill }
-end
-
-makeRGBSlider("R", 80)
-makeRGBSlider("G", 118)
-makeRGBSlider("B", 156)
-
--- PAGINA CONFIG
-local cfgPage = Pages["CONFIG"]
-local cCfg = MakeCard(cfgPage, "CONFIGURACAO", 0, 0, 288, 300)
-
-local function MakeActionBtn(parent, text, y, color, fn)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -24, 0, 32); b.Position = UDim2.new(0, 12, 0, y)
-    b.BackgroundColor3 = color; b.Text = text
-    b.TextColor3 = Color3.fromRGB(255, 255, 255); b.Font = Enum.Font.GothamBold; b.TextSize = 11
-    b.AutoButtonColor = false; b.Parent = parent
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
-    b.MouseButton1Click:Connect(fn)
-    return b
-end
-
-AddRowSwitch(cCfg, "NoRagdoll", "Impede ragdoll local", 30, Config.NoRagdoll, function(v) Config.NoRagdoll = v end)
-
-MakeActionBtn(cCfg, "Salvar Config (JSON)", 66, Color3.fromRGB(45, 180, 100), function()
-    local ok, enc = pcall(HttpSvc.JSONEncode, HttpSvc, Config)
-    if ok and type(writefile) == "function" then
-        pcall(writefile, "ChinonHub_TWW_config.json", enc)
-        print("[CHINON HUB] Config salvo.")
-    end
-end)
-
-MakeActionBtn(cCfg, "Carregar Config (JSON)", 104, Color3.fromRGB(50, 115, 185), function()
-    if type(readfile) == "function" and type(isfile) == "function" and isfile("ChinonHub_TWW_config.json") then
-        local ok, raw = pcall(readfile, "ChinonHub_TWW_config.json")
-        if ok and type(raw) == "string" then
-            local ok2, dec = pcall(HttpSvc.JSONDecode, HttpSvc, raw)
-            if ok2 and type(dec) == "table" then
-                for k, v in pairs(dec) do
-                    if k ~= "Friends" and k ~= "Colors" then Config[k] = v end
-                end
-                if type(dec.Colors) == "table" then
-                    for ck, cv in pairs(dec.Colors) do
-                        if type(cv) == "table" then Config.Colors[ck] = cv end
-                    end
-                end
-                if type(dec.Friends) == "table" then Config.Friends = dec.Friends end
-                ApplyLighting(true)
-                refreshRGBControls()
-                print("[CHINON HUB] Config carregado.")
-            end
-        end
-    end
-end)
-
-MakeActionBtn(cCfg, "KILL SCRIPT", 142, Color3.fromRGB(190, 45, 50), function()
-    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] then
-        _G._ChinonKill[PLACE_ID]()
-    end
-end)
-
-local cLang = MakeCard(cfgPage, "IDIOMA / RADAR", 300, 0, 288, 260)
-AddCycleButton(cLang, "Idioma", 32, { "pt", "en", "es" }, Config.Language, function(v)
-    Config.Language = v
-end)
-
-local cF = MakeCard(cfgPage, "AMIGOS / ALLY", 300, 270, 288, 180)
-local friendBox = Instance.new("TextBox")
-friendBox.Size = UDim2.new(1, -24, 0, 26); friendBox.Position = UDim2.new(0, 12, 0, 34)
-friendBox.BackgroundColor3 = Color3.fromRGB(28, 28, 34); friendBox.PlaceholderText = "Nome ou UserId"
-friendBox.Text = ""; friendBox.TextColor3 = Color3.fromRGB(235, 235, 240)
-friendBox.Font = Enum.Font.Gotham; friendBox.TextSize = 11; friendBox.Parent = cF
-Instance.new("UICorner", friendBox).CornerRadius = UDim.new(0, 6)
-
-local friendAdd = Instance.new("TextButton")
-friendAdd.Size = UDim2.new(0, 84, 0, 26); friendAdd.Position = UDim2.new(1, -96, 0, 34)
-friendAdd.BackgroundColor3 = Color3.fromRGB(230, 50, 60); friendAdd.Text = "Adicionar"
-friendAdd.TextColor3 = Color3.fromRGB(255, 255, 255); friendAdd.Font = Enum.Font.GothamBold; friendAdd.TextSize = 10
-friendAdd.AutoButtonColor = false; friendAdd.Parent = cF
-Instance.new("UICorner", friendAdd).CornerRadius = UDim.new(0, 6)
-friendAdd.MouseButton1Click:Connect(function()
-    local txt = friendBox.Text
-    if not txt or #txt == 0 then return end
-    local num = tonumber(txt)
-    if num then
-        Config.Friends[num] = true
-    else
-        local found = Players:FindFirstChild(txt)
-        if found then Config.Friends[found.UserId] = true end
-    end
-    friendBox.Text = ""
-    print("[CHINON HUB] Amigo adicionado: " .. tostring(txt))
-end)
-
-refreshRGBControls()
-SelectTab("AIMBOT")
-
--- VISIBILIDADE
-local twwVisible = true
-local function SetTWWVisible(v)
-    twwVisible = v
-    Main.Visible = v
-    if v then
-        if _G._ChinonHub_SetVisible then pcall(_G._ChinonHub_SetVisible, false) end
-    end
-end
-_G._ChinonTWW_SetVisible = SetTWWVisible
-
-HubBtn.MouseButton1Click:Connect(function()
-    SetTWWVisible(false)
-    if _G._ChinonHub_SwitchToHub then pcall(_G._ChinonHub_SwitchToHub) end
-end)
-MinBtn.MouseButton1Click:Connect(function() SetTWWVisible(false) end)
-CloseBtn.MouseButton1Click:Connect(function()
-    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] then _G._ChinonKill[PLACE_ID]() end
-end)
-
-_G._ChinonTWW_OpenMenu = function() SetTWWVisible(true) end
-
-local listeningKB = false
-kbBtn.MouseButton1Click:Connect(function()
-    listeningKB = true; kbBtn.Text = "..."
-end)
-
-UIS.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if listeningKB then
-        if input.UserInputType == Enum.UserInputType.MouseButton2 then
-            Config.AimbotKey = "MouseButton2"; kbBtn.Text = "RBUTTON"; listeningKB = false
-        elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-            Config.AimbotKey = "MouseButton1"; kbBtn.Text = "LBUTTON"; listeningKB = false
-        elseif input.UserInputType == Enum.UserInputType.Keyboard then
-            Config.AimbotKey = input.KeyCode.Name; kbBtn.Text = string.upper(input.KeyCode.Name); listeningKB = false
-        end
-        return
-    end
-    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.RightControl then
-        if Main.Visible then
-            SetTWWVisible(false)
-            if _G._ChinonHub_SwitchToHub then pcall(_G._ChinonHub_SwitchToHub) end
-        else
-            SetTWWVisible(true)
-        end
-    end
-end)
-
--- LOOP PRINCIPAL
-local hbConn = RunService.Heartbeat:Connect(function()
-    local ok, err = pcall(function()
-        RenderESP()
-        UpdateRadar()
-        UpdateFOVCircle()
-    end)
-    if not ok then
-        warn("[CHINON HUB] loop erro: " .. tostring(err))
-    end
-end)
-
--- KILL HOOK
 _G._ChinonKill = _G._ChinonKill or {}
 _G._ChinonKill[PLACE_ID] = function()
-    if hbConn then hbConn:Disconnect(); hbConn = nil end
-    pcall(function() RunService:UnbindFromRenderStep("ChinonAimbot") end)
-    for _, hl in pairs(highlights) do pcall(function() hl:Destroy() end) end
-    highlights = {}
-    for _, d in pairs(drawings) do
-        for _, inst in pairs(d) do
-            if type(inst) == "table" then
-                for _, ln in ipairs(inst) do pcall(function() ln:Remove() end) end
-            else
-                pcall(function() inst:Remove() end)
-            end
-        end
-    end
-    drawings = {}
-    for _, dot in pairs(radarDots) do pcall(function() dot:Remove() end) end
-    radarDots = {}
-    for _, l in pairs(radarLabels) do pcall(function() l:Remove() end) end
-    radarLabels = {}
-    if radarBg then pcall(function() radarBg:Remove() end); radarBg = nil end
-    if radarBorder then pcall(function() radarBorder:Remove() end); radarBorder = nil end
-    if radarCenter then pcall(function() radarCenter:Remove() end); radarCenter = nil end
-    if fovCircle then pcall(function() fovCircle:Remove() end); fovCircle = nil end
-    pcall(function() Gui:Destroy() end)
-    _G._ChinonTWW_SetVisible = nil
-    _G._ChinonTWW_OpenMenu = nil
+    Config.ESP_Players = false
+    Config.ESP_NPC = false
+    Config.ESP_NPCAI = false
+    Config.ESP_Animals = false
+    Config.ESP_Ores = false
+    Config.ESP_Loot = false
+    Config.ESP_Money = false
+    Config.ESP_Bounty = false
+    Config.ESP_Props = false
+    Config.ESP_Chams = false
+    Config.AimbotEnabled = false
+    Config.AutoMine = false
+    Config.RadarEnabled = false
+    Config.Fullbright = false
+    Config.NoFog = false
     ApplyLighting(true)
-    print("[CHINON HUB] TWW script killed.")
+    for obj, d in pairs(drawings) do
+        HideEntityDrawings(d)
+    end
+    for obj, _ in pairs(highlights) do
+        RemoveHighlight(obj)
+    end
+    pcall(function() RunService:UnbindFromRenderStep("ChinonESP") end)
+    pcall(function() RunService:UnbindFromRenderStep("ChinonAimbot") end)
+    print("[CHINON HUB] TWW kill executado.")
 end
 
-SetTWWVisible(true)
-print("[CHINON HUB] TWW v9.6 carregado. RightControl alterna TWW <-> Hub.")
+print("[CHINON HUB] TWW v10.0 carregado. NPC classifier invertido, loot whitelist, auto mine ativo.")
