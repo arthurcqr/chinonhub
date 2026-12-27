@@ -18,3 +18,5 @@ Restrições:
 - Não usar Instance.new com tabela de props como 2º argumento
 - Manter o padrão de UI (MakeCard/AddRowSwitch/AddRowSlider/AddCycleButton)
 - Manter a coexistência via _G._Chinon*
+- Manter toda a interface até que eu dê a segunda ordem
+- Caso pedido para alterar algo na interface, alterar somente oque foi pedido
