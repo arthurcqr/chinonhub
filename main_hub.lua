@@ -26,7 +26,7 @@ local HUB_SUB  = "LOADER · SPY · VELOCITY"
 -- CONFIG — único lugar para trocar a base URL
 -- ============================================================
 local CONFIG = {
-    repo = getgenv().CHINON_REPO or "https://github.com/arthurcqr/chinonhub/main/main_hub.lua",
+    repo = getgenv().CHINON_REPO or "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main",
 }
 
 local REPO_FALLBACKS = {
