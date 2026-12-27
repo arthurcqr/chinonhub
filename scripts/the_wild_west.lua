@@ -1,7 +1,7 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9 — UI organizada por secoes, RGB picker, Box/BoxFill/Head, NPC IA,
--- suavizacao 0-10 decimal, FOV circulo, Radar com bussola e ponto central,
--- Fullbright/NoFog persistentes, otimizado (sem vazamento de conexoes / sem GetDescendants global).
+-- CHINON HUB v9.1 — FIX: crash do UIListLayout, MaxPlayerDist/MaxAnimalDist consolidados
+-- dentro dos cards Player ESP / Animal ESP, limpeza de drawings órfãos.
+-- (restante igual à v9)
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -31,9 +31,8 @@ local GeometryRoot = Workspace:FindFirstChild("WORKSPACE_Geometry")
 -- CONFIG
 -- ============================================================
 local Config = {
-    Language = "pt", -- pt / en / es
+    Language = "pt",
 
-    -- ESP Geral
     ESP_Players      = true,
     ESP_NPC          = true,
     ESP_NPCAI        = true,
@@ -53,14 +52,13 @@ local Config = {
     ESP_Health       = true,
     ESP_Distance     = true,
 
-    -- Cores RGB (0-255)
     Colors = {
         TeamColorEnabled = true,
-        Outlaw       = { R = 255, G = 46,  B = 59  }, -- Bandido (Vermelho)
-        Officer      = { R = 59,  G = 130, B = 246 }, -- Oficial (Azul)
-        Citizen      = { R = 243, G = 244, B = 246 }, -- Cidadao (Branco)
-        Doctor       = { R = 34,  G = 197, B = 94  }, -- Doutor (Verde)
-        Hitman       = { R = 75,  G = 85,  B = 99  }, -- Hitman (Cinza escuro)
+        Outlaw       = { R = 255, G = 46,  B = 59  },
+        Officer      = { R = 59,  G = 130, B = 246 },
+        Citizen      = { R = 243, G = 244, B = 246 },
+        Doctor       = { R = 34,  G = 197, B = 94  },
+        Hitman       = { R = 75,  G = 85,  B = 99  },
         PlayerDefault= { R = 255, G = 255, B = 255 },
         Legendary    = { R = 255, G = 140, B = 0   },
         Thunder      = { R = 0,   G = 255, B = 208 },
@@ -80,7 +78,6 @@ local Config = {
         RadarUser    = { R = 50,  G = 220, B = 255 },
     },
 
-    -- Distancias
     MaxPlayerDist      = 700,
     MaxAnimalDist      = 1600,
     MaxNPCDist         = 900,
@@ -90,17 +87,15 @@ local Config = {
     LegendaryHPThresh  = 600,
     ThunderParticle    = "Strike2",
 
-    -- Visual
     Fullbright         = true,
     NoFog              = true,
     StreamMode         = false,
 
-    -- Aimbot
     AimbotEnabled      = false,
     AimbotKey          = "MouseButton2",
     AimbotHitPart      = "Head",
-    AimbotSmooth       = 5.0, -- 0 a 10 (decimal, ex: 9.75)
-    AimbotFOV          = 120, -- raio em pixels
+    AimbotSmooth       = 5.0,
+    AimbotFOV          = 120,
     ShowFOV            = true,
     AimbotMaxDist      = 450,
     AimbotVisibleOnly  = true,
@@ -111,19 +106,17 @@ local Config = {
     AimbotAnimals      = false,
     AimbotNPC          = true,
 
-    -- Radar
     RadarEnabled       = true,
     RadarSize          = 160,
     RadarRange         = 320,
 
-    -- Performance
     RenderHz           = 30,
     OreRefreshRate     = 1.6,
     Friends            = {},
 }
 
 -- ============================================================
--- HELPERS: RGB / SAFE PART / LIGHTING
+-- HELPERS
 -- ============================================================
 local function rgb(c)
     if type(c) ~= "table" then return Color3.fromRGB(255, 255, 255) end
@@ -179,7 +172,6 @@ local function IsFriend(plr)
     return Config.Friends[plr.UserId] == true
 end
 
--- Fullbright/NoFog persistentes
 local origLighting = {
     Ambient = Lighting.Ambient,
     OutdoorAmbient = Lighting.OutdoorAmbient,
@@ -208,7 +200,6 @@ local function ApplyLighting(force)
 end
 ApplyLighting(false)
 
--- Reaplica periodicamente para vencer o ciclo do jogo
 task.spawn(function()
     while LP.Parent do
         task.wait(0.4)
@@ -219,7 +210,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- TEAM / ROLE DETECTOR
+-- ROLE DETECTOR
 -- ============================================================
 local function getRoleColorForPlayer(plr, rig)
     local C = Config.Colors
@@ -264,7 +255,7 @@ local function getRoleColorForPlayer(plr, rig)
     if combined:find("doctor") or combined:find("medic") or combined:find("healer") or combined:find("doutor") then
         return rgb(C.Doctor), "Doutor"
     end
-    if combined:find("hitman") or combined:find("assassin") or combined:find("bounty") or combined:find("mercenary") or combined:find("hitman") or combined:find("pistoleiro") then
+    if combined:find("hitman") or combined:find("assassin") or combined:find("bounty") or combined:find("mercenary") or combined:find("pistoleiro") then
         return rgb(C.Hitman), "Hitman"
     end
     if combined:find("citizen") or combined:find("civilian") or combined:find("cidadao") then
@@ -274,7 +265,7 @@ local function getRoleColorForPlayer(plr, rig)
 end
 
 -- ============================================================
--- DRAWING / HIGHLIGHT POOLS (otimizado)
+-- DRAWING POOL
 -- ============================================================
 local hasDrawing = false
 do
@@ -335,7 +326,7 @@ local function RemoveHighlight(model)
 end
 
 -- ============================================================
--- SCANNERS OTIMIZADOS
+-- SCANNERS
 -- ============================================================
 local PlayerModelCache = {}
 local AnimalCache      = {}
@@ -474,7 +465,6 @@ local function scanOres()
     end
 end
 
--- Itens soltos (melancia, frutas, drops, sacolas) — filtra personagens e partes de armas
 local ITEM_KEYWORDS = {
     "watermelon", "melon", "apple", "banana", "food", "meat", "berry", "fruit",
     "coin", "cash", "money", "bag", "pouch", "ammo", "bullet", "herb", "plant",
@@ -528,7 +518,6 @@ local function scanDropped()
         local hasClick = obj:FindFirstChildOfClass("ClickDetector") ~= nil or obj:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
         if not (hasPrompt or hasClick) then return end
         if isBadName(obj.Name) then return end
-        -- Evita lojas/portas/bancos grandes
         local pos = getPos(obj)
         if not pos then return end
         local isMoney = ln:find("money", 1, true) or ln:find("cash", 1, true) or ln:find("coin", 1, true) or ln:find("bag", 1, true) or ln:find("gold", 1, true)
@@ -583,7 +572,7 @@ task.spawn(function() while LP.Parent do pcall(scanDropped); task.wait(2.0) end 
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- AIMBOT + FOV + RECOIL
+-- AIMBOT
 -- ============================================================
 local function IsVisible(targetPos, checkPart)
     local cam = Workspace.CurrentCamera
@@ -700,7 +689,6 @@ local function ApplyAimbot()
     if part and part:IsA("BasePart") then
         local cur = cam.CFrame
         local newCF = CFrame.new(cur.Position, part.Position)
-        -- Suavizacao 0..10: 0 = instantaneo, 10 = mais suave
         local s = math.clamp(Config.AimbotSmooth or 0, 0, 10)
         local alpha = 1 - (s / 10) * 0.95
         alpha = math.clamp(alpha, 0.02, 1)
@@ -740,7 +728,7 @@ local function UpdateFOVCircle()
 end
 
 -- ============================================================
--- RADAR (ponto central do usuario + bussola N/S/L/O por idioma)
+-- RADAR
 -- ============================================================
 local radarBg, radarBorder, radarCenter, radarDots = nil, nil, nil, {}
 local radarLabels = {}
@@ -864,7 +852,7 @@ local function UpdateRadar()
 end
 
 -- ============================================================
--- ESP RENDER + BOX + BOX FILL + HEAD
+-- ESP RENDER
 -- ============================================================
 local seenFrame = {}
 local lastRender = 0
@@ -881,7 +869,6 @@ end
 
 local function DrawBoxAndHead(d, sp, h, w, color, boxColor, fillColor, headColor)
     if not hasDrawing then return end
-    -- Box fill (fundo)
     if Config.ESP_BoxFill then
         if not d.fill then d.fill = NewDrawing("Square", { Filled = true, Thickness = 0, Transparency = 0.72 }) end
         if d.fill then
@@ -892,7 +879,6 @@ local function DrawBoxAndHead(d, sp, h, w, color, boxColor, fillColor, headColor
         end
     elseif d.fill then d.fill.Visible = false end
 
-    -- Box outline
     if Config.ESP_Box then
         if not d.box then d.box = NewDrawing("Square", { Filled = false, Thickness = 1.5 }) end
         if d.box then
@@ -903,7 +889,6 @@ local function DrawBoxAndHead(d, sp, h, w, color, boxColor, fillColor, headColor
         end
     elseif d.box then d.box.Visible = false end
 
-    -- Head circle
     if Config.ESP_HeadCircle then
         if not d.headCircle then d.headCircle = NewDrawing("Circle", { Filled = false, Thickness = 1.5 }) end
         if d.headCircle then
@@ -914,7 +899,6 @@ local function DrawBoxAndHead(d, sp, h, w, color, boxColor, fillColor, headColor
         end
     elseif d.headCircle then d.headCircle.Visible = false end
 
-    -- Head point
     if Config.ESP_HeadPoint then
         if not d.headPoint then d.headPoint = NewDrawing("Circle", { Filled = true, Radius = 2 }) end
         if d.headPoint then
@@ -953,7 +937,6 @@ local function RenderESP()
     local headColor = rgb(C.Head)
 
     local ok, err = pcall(function()
-        -- PLAYERS
         if Config.ESP_Players then
             for _, plr in ipairs(Players:GetPlayers()) do
                 if plr ~= LP then
@@ -990,7 +973,6 @@ local function RenderESP()
             end
         end
 
-        -- NPC / NPC IA
         if Config.ESP_NPC then
             for npc, info in pairs(NPCCache) do
                 if npc.Parent then
@@ -1026,7 +1008,6 @@ local function RenderESP()
             end
         end
 
-        -- ANIMAIS / CAVALOS / LENDÁRIOS / THUNDER
         if Config.ESP_Animals then
             for animal, info in pairs(AnimalCache) do
                 if animal.Parent then
@@ -1073,7 +1054,6 @@ local function RenderESP()
             end
         end
 
-        -- ORES
         if Config.ESP_Ores then
             for model, info in pairs(OreCache) do
                 if model.Parent and info.bp and info.bp.Parent then
@@ -1100,7 +1080,6 @@ local function RenderESP()
             end
         end
 
-        -- DINHEIRO / BOLSA
         if Config.ESP_Money then
             for obj, info in pairs(MoneyCache) do
                 if obj.Parent and info.pos then
@@ -1126,7 +1105,6 @@ local function RenderESP()
             end
         end
 
-        -- LOOT / ITEM (melancia, frutas, drops)
         if Config.ESP_Loot then
             for obj, info in pairs(LootCache) do
                 if obj.Parent and info.pos then
@@ -1158,6 +1136,19 @@ local function RenderESP()
         warn("[CHINON HUB] RenderESP erro: " .. tostring(err))
     end
 
+    -- limpa drawings de entidades que sairam do jogo (evita crescimento da tabela)
+    local deadObjs = {}
+    for obj, _ in pairs(drawings) do
+        if not obj or not obj.Parent then table.insert(deadObjs, obj) end
+    end
+    for _, obj in ipairs(deadObjs) do
+        local d = drawings[obj]
+        if d then
+            for _, inst in pairs(d) do pcall(function() inst:Remove() end) end
+        end
+        drawings[obj] = nil
+    end
+
     for obj, d in pairs(drawings) do
         if not seenFrame[obj] or not obj.Parent then
             if d.box then d.box.Visible = false end
@@ -1173,7 +1164,7 @@ local function RenderESP()
 end
 
 -- ============================================================
--- UI ORGANIZADA (CHINON HUB — vermelho/preto, 2 colunas, RGB)
+-- UI
 -- ============================================================
 local playerGui = LP:WaitForChild("PlayerGui")
 local Gui = Instance.new("ScreenGui")
@@ -1196,7 +1187,6 @@ Main.Parent = Gui
 Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
 local strokeMain = Instance.new("UIStroke"); strokeMain.Color = Color3.fromRGB(44, 44, 54); strokeMain.Thickness = 1; strokeMain.Parent = Main
 
--- Drag único
 local dragTarget, dragStart, dragOrigin = nil, nil, nil
 UIS.InputChanged:Connect(function(i)
     if dragTarget and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
@@ -1310,7 +1300,6 @@ for i, tab in ipairs(Tabs) do
     Pages[tab.key] = page
 end
 
--- Listener único para sliders (elimina vazamento de conexões)
 local activeSlider = nil
 UIS.InputChanged:Connect(function(i)
     if activeSlider and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
@@ -1378,7 +1367,7 @@ local function AddRowSwitch(parent, text, sub, y, state, onChange)
     end)
 end
 
-local function AddRowSlider(parent, text, y, min, max, value, decimals, onChange, hasInput)
+local function AddRowSlider(parent, text, y, min, max, value, decimals, onChange)
     local lbl = Instance.new("TextLabel")
     lbl.Size = UDim2.new(1, -100, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
     lbl.BackgroundTransparency = 1; lbl.Text = text
@@ -1461,14 +1450,12 @@ local function AddCycleButton(parent, text, y, options, current, onChange)
     end)
 end
 
--- ============================================================
 -- PAGINA AIMBOT
--- ============================================================
 local aimPage = Pages["AIMBOT"]
 local cA1 = MakeCard(aimPage, "AIMBOT", 0, 0, 288, 320)
 AddRowSwitch(cA1, "Ativar Aimbot", "Liga ou desliga", 32, Config.AimbotEnabled, function(v) Config.AimbotEnabled = v end)
 AddCycleButton(cA1, "Osso do Aimbot", 68, { "Head", "UpperTorso", "Torso", "HumanoidRootPart" }, Config.AimbotHitPart, function(v) Config.AimbotHitPart = v end)
-AddRowSlider(cA1, "Suavizacao Aimbot", 102, 0, 10, Config.AimbotSmooth, 3, function(v) Config.AimbotSmooth = v end, true)
+AddRowSlider(cA1, "Suavizacao Aimbot", 102, 0, 10, Config.AimbotSmooth, 3, function(v) Config.AimbotSmooth = v end)
 AddRowSwitch(cA1, "Controle de Recoil", "Compensa subida", 144, Config.AimbotRecoilControl, function(v) Config.AimbotRecoilControl = v end)
 AddRowSwitch(cA1, "Visivel Apenas", "Raycast", 184, Config.AimbotVisibleOnly, function(v) Config.AimbotVisibleOnly = v end)
 AddRowSwitch(cA1, "Ignorar Morto", "", 220, Config.AimbotIgnoreDead, function(v) Config.AimbotIgnoreDead = v end)
@@ -1495,31 +1482,28 @@ AddRowSlider(cA2, "Distancia Max", 144, 50, 1200, Config.AimbotMaxDist, 0, funct
 AddRowSwitch(cA2, "Alvo Animal", "", 186, Config.AimbotAnimals, function(v) Config.AimbotAnimals = v end)
 AddRowSwitch(cA2, "Alvo NPC / IA", "", 220, Config.AimbotNPC, function(v) Config.AimbotNPC = v end)
 
--- ============================================================
--- PAGINA ESP (com titulos e subsecoes)
--- ============================================================
+-- PAGINA ESP (reorganizada — distancias agrupadas com seus cards)
 local espPage = Pages["ESP"]
 
--- Título principal ESP
 local espTitle = Instance.new("TextLabel")
 espTitle.Size = UDim2.new(1, -24, 0, 28); espTitle.Position = UDim2.new(0, 12, 0, 4)
 espTitle.BackgroundTransparency = 1; espTitle.Text = "ESP / VISUAL"
 espTitle.TextColor3 = Color3.fromRGB(245, 85, 95); espTitle.Font = Enum.Font.GothamBlack; espTitle.TextSize = 20
 espTitle.TextXAlignment = Enum.TextXAlignment.Left; espTitle.Parent = espPage
 
--- Subtítulo JOGADOR
 local subPlayer = Instance.new("TextLabel")
 subPlayer.Size = UDim2.new(1, -24, 0, 18); subPlayer.Position = UDim2.new(0, 12, 0, 36)
 subPlayer.BackgroundTransparency = 1; subPlayer.Text = "— JOGADOR"
 subPlayer.TextColor3 = Color3.fromRGB(200, 200, 210); subPlayer.Font = Enum.Font.GothamBold; subPlayer.TextSize = 13
 subPlayer.TextXAlignment = Enum.TextXAlignment.Left; subPlayer.Parent = espPage
 
-local cV1 = MakeCard(espPage, "Player ESP", 0, 58, 288, 176)
+local cV1 = MakeCard(espPage, "Player ESP", 0, 58, 288, 230)
 AddRowSwitch(cV1, "ESP Player", "Cor por time", 28, Config.ESP_Players, function(v) Config.ESP_Players = v end)
 AddRowSwitch(cV1, "Box", "Retangulo", 58, Config.ESP_Box, function(v) Config.ESP_Box = v end)
 AddRowSwitch(cV1, "Box Fill", "Preenchimento", 88, Config.ESP_BoxFill, function(v) Config.ESP_BoxFill = v end)
 AddRowSwitch(cV1, "Head Circle", "Circulo cabeca", 118, Config.ESP_HeadCircle, function(v) Config.ESP_HeadCircle = v end)
 AddRowSwitch(cV1, "Head Point", "Ponto cabeca", 148, Config.ESP_HeadPoint, function(v) Config.ESP_HeadPoint = v end)
+AddRowSlider(cV1, "Dist. Max Player", 182, 100, 2000, Config.MaxPlayerDist, 0, function(v) Config.MaxPlayerDist = v end)
 
 local cV2 = MakeCard(espPage, "Player Info", 300, 58, 288, 176)
 AddRowSwitch(cV2, "Mostrar Vida", "", 28, Config.ESP_Health, function(v) Config.ESP_Health = v end)
@@ -1528,40 +1512,34 @@ AddRowSwitch(cV2, "Chams (Highlight)", "", 88, Config.ESP_Chams, function(v) Con
 AddRowSwitch(cV2, "Fullbright", "", 118, Config.Fullbright, function(v) Config.Fullbright = v; ApplyLighting(true) end)
 AddRowSwitch(cV2, "No Fog", "", 148, Config.NoFog, function(v) Config.NoFog = v; ApplyLighting(true) end)
 
--- Subtítulo NPC
 local subNPC = Instance.new("TextLabel")
-subNPC.Size = UDim2.new(1, -24, 0, 18); subNPC.Position = UDim2.new(0, 12, 0, 244)
+subNPC.Size = UDim2.new(1, -24, 0, 18); subNPC.Position = UDim2.new(0, 12, 0, 296)
 subNPC.BackgroundTransparency = 1; subNPC.Text = "— NPC / IA"
 subNPC.TextColor3 = Color3.fromRGB(200, 200, 210); subNPC.Font = Enum.Font.GothamBold; subNPC.TextSize = 13
 subNPC.TextXAlignment = Enum.TextXAlignment.Left; subNPC.Parent = espPage
 
-local cV3 = MakeCard(espPage, "NPC ESP", 0, 266, 288, 118)
+local cV3 = MakeCard(espPage, "NPC ESP", 0, 318, 288, 150)
 AddRowSwitch(cV3, "ESP NPC", "Lojistas / passivos", 28, Config.ESP_NPC, function(v) Config.ESP_NPC = v end)
 AddRowSwitch(cV3, "ESP NPC IA", "Inimigos que atiram", 60, Config.ESP_NPCAI, function(v) Config.ESP_NPCAI = v end)
-AddRowSlider(cV3, "Dist. Max NPC", 92, 100, 1500, Config.MaxNPCDist, 0, function(v) Config.MaxNPCDist = v end)
+AddRowSlider(cV3, "Dist. Max NPC", 94, 100, 1500, Config.MaxNPCDist, 0, function(v) Config.MaxNPCDist = v end)
 
-local cV4 = MakeCard(espPage, "Player Dist", 300, 266, 288, 118)
-AddRowSlider(cV4, "Dist. Max Player", 28, 100, 2000, Config.MaxPlayerDist, 0, function(v) Config.MaxPlayerDist = v end)
+local cV4 = MakeCard(espPage, "Team Color", 300, 318, 288, 100)
+AddRowSwitch(cV4, "Cor por Time", "Deteccao automatica de papel", 28, Config.Colors.TeamColorEnabled, function(v) Config.Colors.TeamColorEnabled = v end)
 
--- Subtítulo ANIMAL
 local subAnimal = Instance.new("TextLabel")
-subAnimal.Size = UDim2.new(1, -24, 0, 18); subAnimal.Position = UDim2.new(0, 12, 0, 392)
+subAnimal.Size = UDim2.new(1, -24, 0, 18); subAnimal.Position = UDim2.new(0, 12, 0, 476)
 subAnimal.BackgroundTransparency = 1; subAnimal.Text = "— ANIMAL / CAVALO"
 subAnimal.TextColor3 = Color3.fromRGB(200, 200, 210); subAnimal.Font = Enum.Font.GothamBold; subAnimal.TextSize = 13
 subAnimal.TextXAlignment = Enum.TextXAlignment.Left; subAnimal.Parent = espPage
 
-local cV5 = MakeCard(espPage, "Animal ESP", 0, 414, 288, 148)
+local cV5 = MakeCard(espPage, "Animal ESP", 0, 498, 288, 210)
 AddRowSwitch(cV5, "ESP Animal", "Geral", 28, Config.ESP_Animals, function(v) Config.ESP_Animals = v end)
 AddRowSwitch(cV5, "Animal Lendario", "★ Destaque", 58, Config.ESP_Legendary, function(v) Config.ESP_Legendary = v end)
 AddRowSwitch(cV5, "Cavalo", "🐎", 88, Config.ESP_Horse, function(v) Config.ESP_Horse = v end)
 AddRowSwitch(cV5, "Animal Normal", "", 118, Config.ESP_NormalAnimal, function(v) Config.ESP_NormalAnimal = v end)
+AddRowSlider(cV5, "Dist. Max Animal", 152, 200, 3000, Config.MaxAnimalDist, 0, function(v) Config.MaxAnimalDist = v end)
 
-local cV6 = MakeCard(espPage, "Animal Dist", 300, 414, 288, 148)
-AddRowSlider(cV6, "Dist. Max Animal", 28, 200, 3000, Config.MaxAnimalDist, 0, function(v) Config.MaxAnimalDist = v end)
-
--- ============================================================
 -- PAGINA MUNDO
--- ============================================================
 local worldPage = Pages["MUNDO"]
 local worldTitle = Instance.new("TextLabel")
 worldTitle.Size = UDim2.new(1, -24, 0, 28); worldTitle.Position = UDim2.new(0, 12, 0, 4)
@@ -1584,9 +1562,7 @@ AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v)
 AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
 AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
 
--- ============================================================
--- PAGINA COR (RGB picker com sliders + preview)
--- ============================================================
+-- PAGINA COR
 local colorPage = Pages["COR"]
 local colorTitle = Instance.new("TextLabel")
 colorTitle.Size = UDim2.new(1, -24, 0, 28); colorTitle.Position = UDim2.new(0, 12, 0, 4)
@@ -1620,8 +1596,7 @@ local colorKeys = {
 }
 
 local selectedColorIdx = 1
-local rgbPreview, rgbRVal, rgbGVal, rgbBVal
-local rgbSliders = {}
+local rgbPreview, rgbSliders = nil, {}
 
 local function refreshRGBControls()
     local entry = colorKeys[selectedColorIdx]
@@ -1644,7 +1619,12 @@ local catList = Instance.new("ScrollingFrame")
 catList.Size = UDim2.new(1, -20, 1, -36); catList.Position = UDim2.new(0, 10, 0, 30)
 catList.BackgroundTransparency = 1; catList.BorderSizePixel = 0; catList.ScrollBarThickness = 3
 catList.CanvasSize = UDim2.new(0, 0, 0, 0); catList.AutomaticCanvasSize = Enum.AutomaticSize.Y; catList.Parent = cCol1
-Instance.new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = catList })
+
+-- FIX CRÍTICO: Instance.new não aceita tabela de propriedades como segundo argumento
+local catLayout = Instance.new("UIListLayout")
+catLayout.Padding = UDim.new(0, 4)
+catLayout.SortOrder = Enum.SortOrder.LayoutOrder
+catLayout.Parent = catList
 
 for i, entry in ipairs(colorKeys) do
     local b = Instance.new("TextButton")
@@ -1723,9 +1703,7 @@ makeRGBSlider("R", 80)
 makeRGBSlider("G", 118)
 makeRGBSlider("B", 156)
 
--- ============================================================
 -- PAGINA CONFIG
--- ============================================================
 local cfgPage = Pages["CONFIG"]
 local cCfg = MakeCard(cfgPage, "CONFIGURACAO", 0, 0, 288, 260)
 
@@ -1813,9 +1791,7 @@ end)
 refreshRGBControls()
 SelectTab("AIMBOT")
 
--- ============================================================
--- VISIBILIDADE / EXCLUSIVIDADE HUB <-> JOGO
--- ============================================================
+-- VISIBILIDADE
 local twwVisible = true
 local function SetTWWVisible(v)
     twwVisible = v
@@ -1839,7 +1815,6 @@ end)
 
 _G._ChinonTWW_OpenMenu = function() SetTWWVisible(true) end
 
--- Keybind picker do Aimbot
 local listeningKB = false
 kbBtn.MouseButton1Click:Connect(function()
     listeningKB = true; kbBtn.Text = "..."
@@ -1867,9 +1842,7 @@ UIS.InputBegan:Connect(function(input, gp)
     end
 end)
 
--- ============================================================
 -- LOOP PRINCIPAL
--- ============================================================
 local hbConn = RunService.Heartbeat:Connect(function()
     local ok, err = pcall(function()
         RenderESP()
@@ -1882,9 +1855,7 @@ local hbConn = RunService.Heartbeat:Connect(function()
     end
 end)
 
--- ============================================================
 -- KILL HOOK
--- ============================================================
 _G._ChinonKill = _G._ChinonKill or {}
 _G._ChinonKill[PLACE_ID] = function()
     if hbConn then hbConn:Disconnect(); hbConn = nil end
@@ -1910,4 +1881,4 @@ _G._ChinonKill[PLACE_ID] = function()
 end
 
 SetTWWVisible(true)
-print("[CHINON HUB] TWW v9 carregado. Menu aberto (RightControl alterna com o Hub).")
+print("[CHINON HUB] TWW v9.1 carregado. Menu aberto (RightControl alterna com o Hub).")
