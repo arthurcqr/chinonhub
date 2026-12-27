@@ -1,1034 +1,317 @@
--- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9 — UI organizada por secoes, RGB picker, Box/BoxFill/Head, NPC IA,
--- suavizacao 0-10 decimal, FOV circulo, Radar com bussola e ponto central,
--- Fullbright/NoFog persistentes, otimizado (sem vazamento de conexoes / sem GetDescendants global).
--- STANDALONE: executavel sem main_hub. RightControl alterna o painel.
-
-local PLACE_ID = 2317712696
-if game.PlaceId ~= PLACE_ID then
-    warn("[CHINON HUB] PlaceId mismatch: " .. tostring(game.PlaceId))
-    return
-end
+-- language: Lua, file: main_hub.lua, target: Roblox executores
+-- CHINON HUB v10.4 — Loader + Spy Reader + Kill + Open + status carregado + regra de ouro.
+-- ===== REGRA DE OURO =====
+-- 1) Loader visível => TWW pausado/limpo (active=false, sem ESP/aimbot na tela).
+-- 2) Carregar/Open esconde o loader e ativa o TWW (se houver script carregado).
+-- 3) Voltar ao loader: F1 / CTRL / Descarregar / Config -> HUB (Kill Script).
+-- 4) Botão Open só funciona se o script estiver carregado.
+-- ========================================
 
 local Players    = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local UIS        = game:GetService("UserInputService")
-local Lighting   = game:GetService("Lighting")
-local CS         = game:GetService("CollectionService")
 local HttpSvc    = game:GetService("HttpService")
+local MktSvc     = game:GetService("MarketplaceService")
 local LP         = Players.LocalPlayer
-local Workspace  = game:GetService("Workspace")
 
-local Entities     = Workspace:FindFirstChild("WORKSPACE_Entities")
-local PlayersRoot  = Entities and Entities:FindFirstChild("Players")
-local AnimalsRoot  = Entities and Entities:FindFirstChild("Animals")
-local NPCRoot      = Entities and (Entities:FindFirstChild("NPC") or Entities:FindFirstChild("NPCs") or Entities:FindFirstChild("Mobs"))
-local MiningRoot   = Workspace:FindFirstChild("WORKSPACE_Interactables")
-    and Workspace.WORKSPACE_Interactables:FindFirstChild("Mining")
-    and Workspace.WORKSPACE_Interactables.Mining:FindFirstChild("OreDeposits")
-local GeometryRoot = Workspace:FindFirstChild("WORKSPACE_Geometry")
+local function IdentifyExec()
+    if type(identifyexecutor) == "function" then
+        local ok, n = pcall(identifyexecutor)
+        if ok and type(n) == "string" then return n end
+    end
+    return "Unknown"
+end
+local EXEC_NAME = IdentifyExec()
 
--- ============================================================
--- CONFIG
--- ============================================================
-local Config = {
-    Language = "pt", -- pt / en / es
-
-    -- ESP Geral
-    ESP_Players      = true,
-    ESP_NPC          = true,
-    ESP_NPCAI        = true,
-    ESP_Animals      = true,
-    ESP_Legendary    = true,
-    ESP_Thunder      = true,
-    ESP_Horse        = true,
-    ESP_NormalAnimal = false,
-    ESP_Ores         = true,
-    ESP_Loot         = true,
-    ESP_Money        = true,
-    ESP_Chams        = true,
-    ESP_Box          = true,
-    ESP_BoxFill      = true,
-    ESP_HeadCircle   = true,
-    ESP_HeadPoint    = true,
-    ESP_Health       = true,
-    ESP_Distance     = true,
-
-    -- Cores RGB (0-255)
-    Colors = {
-        TeamColorEnabled = true,
-        Outlaw       = { R = 255, G = 46,  B = 59  },
-        Officer      = { R = 59,  G = 130, B = 246 },
-        Citizen      = { R = 243, G = 244, B = 246 },
-        Doctor       = { R = 34,  G = 197, B = 94  },
-        Hitman       = { R = 75,  G = 85,  B = 99  },
-        PlayerDefault= { R = 255, G = 255, B = 255 },
-        Legendary    = { R = 255, G = 140, B = 0   },
-        Thunder      = { R = 0,   G = 255, B = 208 },
-        NormalAnimal = { R = 156, G = 163, B = 175 },
-        Horse        = { R = 232, G = 121, B = 249 },
-        NPC          = { R = 250, G = 204, B = 21  },
-        NPCAI        = { R = 255, G = 82,  B = 82  },
-        Ore          = { R = 255, G = 215, B = 0   },
-        Loot         = { R = 56,  G = 189, B = 248 },
-        Money        = { R = 34,  G = 197, B = 94  },
-        ChamsFill    = { R = 230, G = 45,  B = 55  },
-        Box          = { R = 255, G = 255, B = 255 },
-        BoxFill      = { R = 230, G = 45,  B = 55  },
-        Head         = { R = 255, G = 80,  B = 80  },
-        FOV          = { R = 230, G = 45,  B = 55  },
-        Radar        = { R = 230, G = 45,  B = 55  },
-        RadarUser    = { R = 50,  G = 220, B = 255 },
-    },
-
-    -- Distancias
-    MaxPlayerDist      = 700,
-    MaxAnimalDist      = 1600,
-    MaxNPCDist         = 900,
-    MaxOreDist         = 900,
-    MaxLootDist        = 500,
-    MaxMoneyDist       = 600,
-    LegendaryHPThresh  = 600,
-    ThunderParticle    = "Strike2",
-
-    -- Visual
-    Fullbright         = true,
-    NoFog              = true,
-    StreamMode         = false,
-
-    -- Aimbot
-    AimbotEnabled      = false,
-    AimbotKey          = "MouseButton2",
-    AimbotHitPart      = "Head",
-    AimbotSmooth       = 5.0,
-    AimbotFOV          = 120,
-    ShowFOV            = true,
-    AimbotMaxDist      = 450,
-    AimbotVisibleOnly  = true,
-    AimbotIgnoreDead   = true,
-    AimbotExcludeFriends = true,
-    AimbotRecoilControl = false,
-    AimbotPlayers      = true,
-    AimbotAnimals      = false,
-    AimbotNPC          = true,
-
-    -- Radar
-    RadarEnabled       = true,
-    RadarSize          = 160,
-    RadarRange         = 320,
-
-    -- Performance
-    RenderHz           = 30,
-    OreRefreshRate     = 1.6,
-    Friends            = {},
+local Cap = {
+    writefile      = type(writefile) == "function",
+    readfile       = type(readfile) == "function",
+    isfile         = type(isfile) == "function",
+    delfile        = type(delfile) == "function",
+    setclipboard   = type(setclipboard) == "function",
+    getclipboard   = type(getclipboard) == "function",
+    loadstring     = type(loadstring) == "function",
+    load           = type(load) == "function",
+    hookmetamethod = type(hookmetamethod) == "function",
+    getnamecall    = type(getnamecallmethod) == "function",
 }
 
--- ============================================================
--- HELPERS
--- ============================================================
-local function rgb(c)
-    if type(c) ~= "table" then return Color3.fromRGB(255, 255, 255) end
-    return Color3.fromRGB(math.clamp(c.R or 255, 0, 255), math.clamp(c.G or 255, 0, 255), math.clamp(c.B or 255, 0, 255))
-end
-
-local function safeBasePart(inst)
-    if not inst or not inst.Parent then return nil end
-    if inst:IsA("BasePart") then return inst end
-    if inst:IsA("Model") then
-        if inst.PrimaryPart and inst.PrimaryPart:IsA("BasePart") then return inst.PrimaryPart end
-        local common = { "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso", "Head", "HRP", "Root", "Body", "RockOre", "Rock", "Main" }
-        for _, name in ipairs(common) do
-            local p = inst:FindFirstChild(name, true)
-            if p and p:IsA("BasePart") then return p end
+local GameInfo = { placeId = game.PlaceId, name = "Desconhecido", creator = "Desconhecido" }
+pcall(function()
+    local ok, info = pcall(function() return MktSvc:GetProductInfo(game.PlaceId) end)
+    if ok and type(info) == "table" then
+        if type(info.Name) == "string" and #info.Name > 0 then GameInfo.name = info.Name end
+        if type(info.Creator) == "table" and type(info.Creator.Name) == "string" then
+            GameInfo.creator = info.Creator.Name
         end
-        local hum = inst:FindFirstChildOfClass("Humanoid")
-        if hum and hum.RootPart and hum.RootPart:IsA("BasePart") then return hum.RootPart end
-        return inst:FindFirstChildWhichIsA("BasePart", true)
-    end
-    return nil
-end
-
-local function getPos(inst)
-    local bp = safeBasePart(inst)
-    if bp then return bp.Position end
-    if inst and inst:IsA("Model") then
-        local ok, cf = pcall(function() return inst:GetBoundingBox().Position end)
-        if ok and cf then return cf end
-    end
-    return nil
-end
-
-local function getLocalRig()
-    if PlayersRoot then
-        local rig = PlayersRoot:FindFirstChild(LP.Name)
-            or PlayersRoot:FindFirstChild(LP.DisplayName)
-            or PlayersRoot:FindFirstChild(tostring(LP.UserId))
-        if rig then return rig end
-    end
-    return LP.Character
-end
-
-local function MyPos()
-    local rig = getLocalRig()
-    return getPos(rig) or Vector3.new(0, 0, 0)
-end
-
-local function IsFriend(plr)
-    return Config.Friends[plr.UserId] == true
-end
-
-local origLighting = {
-    Ambient = Lighting.Ambient,
-    OutdoorAmbient = Lighting.OutdoorAmbient,
-    Brightness = Lighting.Brightness,
-    FogEnd = Lighting.FogEnd,
-    FogStart = Lighting.FogStart,
-}
-
-local function ApplyLighting(force)
-    if Config.Fullbright then
-        Lighting.Ambient = Color3.fromRGB(255, 255, 255)
-        Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
-        Lighting.Brightness = 2
-    elseif force then
-        Lighting.Ambient = origLighting.Ambient
-        Lighting.OutdoorAmbient = origLighting.OutdoorAmbient
-        Lighting.Brightness = origLighting.Brightness
-    end
-    if Config.NoFog then
-        Lighting.FogEnd = 100000
-        Lighting.FogStart = 100000
-    elseif force then
-        Lighting.FogEnd = origLighting.FogEnd
-        Lighting.FogStart = origLighting.FogStart
-    end
-end
-ApplyLighting(false)
-
-task.spawn(function()
-    while LP.Parent do
-        task.wait(0.4)
-        if Config.Fullbright or Config.NoFog then ApplyLighting(false) end
     end
 end)
 
--- ============================================================
--- TEAM / ROLE DETECTOR
--- ============================================================
-local function getRoleColorForPlayer(plr, rig)
-    local C = Config.Colors
-    if not C.TeamColorEnabled then return rgb(C.PlayerDefault), "Player" end
-    if IsFriend(plr) then return rgb(C.Doctor), "Amigo" end
-    local clues = {}
-    pcall(function()
-        if plr.Team then table.insert(clues, tostring(plr.Team.Name)) end
-    end)
-    if rig then
-        pcall(function()
-            for _, attr in ipairs({"Team", "Role", "Class", "Job", "Profession", "Faction", "Side", "Type"}) do
-                local v = rig:GetAttribute(attr)
-                if v ~= nil then table.insert(clues, tostring(v)) end
-            end
-            for _, boolAttr in ipairs({"IsOutlaw", "Outlaw", "IsLawman", "Lawman", "IsDoctor", "IsHitman", "Hitman", "Bandit"}) do
-                if rig:GetAttribute(boolAttr) == true then table.insert(clues, boolAttr) end
-            end
-            for _, d in ipairs(rig:GetChildren()) do
-                if d:IsA("StringValue") or d:IsA("ObjectValue") then
-                    local n = string.lower(d.Name)
-                    if n:find("team") or n:find("role") or n:find("class") or n:find("job") or n:find("prof") or n:find("faction") then
-                        if d:IsA("StringValue") then table.insert(clues, tostring(d.Value))
-                        elseif d.Value then table.insert(clues, tostring(d.Value.Name)) end
-                    end
-                end
-            end
-        end)
-        pcall(function()
-            for _, tag in ipairs(CS:GetTags(rig)) do table.insert(clues, tag) end
-        end)
+local CACHE_TAG = tostring(os.time())
+
+local Registry = {
+    {
+        placeId = 2317712696,
+        name    = "The Wild West",
+        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR · BONES · TRACERS · NORAGDOLL · WEAPONRY · DIAG",
+        url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
+        fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
+    },
+    {
+        placeId = 2317712696,
+        name    = "The Wild West (TEST v7)",
+        tag     = "VERSAO ANTERIOR DE TESTE",
+        url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west_test.lua?v=" .. CACHE_TAG,
+        fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west_test.lua?v=" .. CACHE_TAG,
+    },
+}
+
+_G._ChinonLoaderState = _G._ChinonLoaderState or {
+    activeEntry = nil,
+    loaderVisible = true,
+    keyPassed = false,
+}
+
+local loadedScripts = {}
+local loadingInProgress = {}
+local CardUI = {}
+
+local refreshSpyUI
+local SetHubVisible
+
+local function FindEntryByName(name)
+    for _, e in ipairs(Registry) do
+        if e.name == name then return e end
     end
-    local combined = string.lower(table.concat(clues, " "))
-    if combined:find("outlaw") or combined:find("bandit") or combined:find("criminal") or combined:find("robber") or combined:find("bandido") then
-        return rgb(C.Outlaw), "Bandido"
-    end
-    if combined:find("lawman") or combined:find("officer") or combined:find("sheriff") or combined:find("deputy") or combined:find("police") or combined:find("oficial") or combined:find("xerife") then
-        return rgb(C.Officer), "Oficial"
-    end
-    if combined:find("doctor") or combined:find("medic") or combined:find("healer") or combined:find("doutor") then
-        return rgb(C.Doctor), "Doutor"
-    end
-    if combined:find("hitman") or combined:find("assassin") or combined:find("bounty") or combined:find("mercenary") or combined:find("hitman") or combined:find("pistoleiro") then
-        return rgb(C.Hitman), "Hitman"
-    end
-    if combined:find("citizen") or combined:find("civilian") or combined:find("cidadao") then
-        return rgb(C.Citizen), "Cidadao"
-    end
-    return rgb(C.PlayerDefault), "Cidadao"
+    return nil
 end
 
--- ============================================================
--- DRAWING / HIGHLIGHT POOLS
--- ============================================================
-local hasDrawing = false
-do
-    local ok, test = pcall(function() return Drawing.new("Text") end)
-    if ok and test then hasDrawing = true; pcall(function() test:Remove() end) end
+local function FetchSource(url)
+    local ok, body = pcall(function() return game:HttpGet(url, true) end)
+    if not ok then return nil, "HTTP: " .. tostring(body) end
+    if type(body) ~= "string" or #body < 50 then return nil, "Resposta invalida" end
+    return body, nil
 end
 
-local function NewDrawing(class, props)
-    if not hasDrawing then return nil end
-    local ok, d = pcall(Drawing.new, class)
-    if not ok or not d then return nil end
-    for k, v in pairs(props or {}) do d[k] = v end
-    return d
+local function Compile(body, name)
+    if Cap.loadstring then
+        local fn, err = loadstring(body, name)
+        if fn then return fn, nil end
+        return nil, err
+    end
+    if Cap.load then
+        local fn, err = load(body, name)
+        if fn then return fn, nil end
+        return nil, err
+    end
+    return nil, "loadstring indisponivel"
 end
 
-local function ScreenPos(worldPos)
-    local cam = Workspace.CurrentCamera
-    if not cam then return Vector2.new(0, 0), false, 0 end
-    local v, onScreen = cam:WorldToViewportPoint(worldPos)
-    return Vector2.new(v.X, v.Y), onScreen, v.Z
+local function KillEntry(entry, silent)
+    if not entry then return false end
+    local okKill = false
+    if _G._ChinonKill and type(_G._ChinonKill[entry.placeId]) == "function" then
+        local ok, err = pcall(_G._ChinonKill[entry.placeId])
+        okKill = ok
+        if not ok and not silent then print("[CHINON HUB] Kill erro (" .. entry.name .. "): " .. tostring(err)) end
+    end
+    if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
+    loadedScripts[entry.name] = nil
+    loadingInProgress[entry.name] = nil
+    if _G._ChinonLoaderState.activeEntry == entry.name then
+        _G._ChinonLoaderState.activeEntry = nil
+    end
+    if not silent then print("[CHINON HUB] Descarregado: " .. entry.name .. (okKill and "" or " (sem hook de kill)")) end
+    return true
 end
 
-local drawings = {}
-local highlights = {}
-
-local function EnsureHighlight(model, color)
-    if not Config.ESP_Chams or not model or not model.Parent then return end
-    local hl = highlights[model]
-    if not hl then
-        local ok, newHl = pcall(function()
-            local h = Instance.new("Highlight")
-            h.Name = "ChinonHubESP"
-            h.FillColor = color
-            h.OutlineColor = color
-            h.FillTransparency = 0.62
-            h.OutlineTransparency = 0.05
-            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-            h.Adornee = model
-            h.Parent = model
-            return h
-        end)
-        if ok and newHl then highlights[model] = newHl end
-    else
-        hl.FillColor = color
-        hl.OutlineColor = color
+local function RunScriptFor(entry, silent)
+    if not entry then return false, "entry invalida" end
+    if loadedScripts[entry.name] then
+        if not silent then print("[CHINON HUB] ja carregado: " .. entry.name) end
+        return false, "ja carregado"
     end
-end
+    if loadingInProgress[entry.name] then return false, "carregando" end
+    loadingInProgress[entry.name] = true
 
-local function RemoveHighlight(model)
-    local hl = highlights[model]
-    if hl then pcall(function() hl:Destroy() end); highlights[model] = nil end
-end
-
--- ============================================================
--- SCANNERS
--- ============================================================
-local PlayerModelCache = {}
-local AnimalCache      = {}
-local NPCCache         = {}
-local OreCache         = {}
-local LootCache        = {}
-local MoneyCache       = {}
-local ThunderCache     = {}
-
-local ANIMAL_KEYWORDS = { "bison", "bear", "wolf", "deer", "boar", "cougar", "coyote", "alligator", "crocodile", "snake", "elk", "moose", "fox", "buffalo", "vulture", "eagle", "rabbit", "beaver", "cow", "pig", "sheep", "goat", "chicken", "bull", "ram", "lizard", "scorpion", "armadillo", "panther", "jaguar", "tiger", "lion" }
-local NPC_AI_KEYWORDS = { "bandit", "outlaw", "enemy", "hostile", "guard", "soldier", "gunman", "shooter", "ai", "combat", "merc", "boss", "mob", "robber", "criminal", "sharpshooter" }
-
-local function isAnimalName(name)
-    local ln = string.lower(name)
-    for _, kw in ipairs(ANIMAL_KEYWORDS) do if ln:find(kw, 1, true) then return true end end
-    return false
-end
-
-local function isHorseModel(model)
-    local ln = string.lower(model.Name)
-    return ln:find("horse", 1, true) or ln:find("cavalo", 1, true) or ln:find("mustang", 1, true) or ln:find("stallion", 1, true) or model:GetAttribute("IsHorse") == true
-end
-
-local function isNPCAI(model)
-    local ln = string.lower(model.Name)
-    for _, kw in ipairs(NPC_AI_KEYWORDS) do if ln:find(kw, 1, true) then return true end end
-    if model:GetAttribute("IsAI") == true or model:GetAttribute("IsEnemy") == true or model:GetAttribute("Hostile") == true then return true end
-    for _, tag in ipairs(CS:GetTags(model)) do
-        local lt = string.lower(tag)
-        for _, kw in ipairs(NPC_AI_KEYWORDS) do if lt:find(kw, 1, true) then return true end end
+    local body, err = FetchSource(entry.url)
+    if not body and entry.fallbackUrl then body, err = FetchSource(entry.fallbackUrl) end
+    if not body then
+        loadingInProgress[entry.name] = nil
+        print("[CHINON HUB] Download falhou (" .. entry.name .. "): " .. tostring(err))
+        return false, err
     end
-    return false
-end
 
-local function scanPlayers()
-    PlayerModelCache = {}
-    if not PlayersRoot or not PlayersRoot.Parent then return end
-    for _, model in ipairs(PlayersRoot:GetChildren()) do
-        if model:IsA("Model") then
-            local plr = Players:FindFirstChild(model.Name)
-            if plr and plr ~= LP then PlayerModelCache[plr] = model end
-        end
+    local fn, cerr = Compile(body, entry.name .. "_script")
+    if not fn then
+        loadingInProgress[entry.name] = nil
+        print("[CHINON HUB] Compilacao falhou (" .. entry.name .. "): " .. tostring(cerr))
+        return false, cerr
     end
-end
 
-local function scanAnimals()
-    AnimalCache = {}
-    if not AnimalsRoot or not AnimalsRoot.Parent then return end
-    for _, model in ipairs(AnimalsRoot:GetChildren()) do
-        if model:IsA("Model") then
-            local hum = model:FindFirstChildOfClass("Humanoid")
-            local hp, maxHp = 0, 0
-            if hum then hp, maxHp = hum.Health, hum.MaxHealth or 0 end
-            local isLeg = maxHp >= Config.LegendaryHPThresh
-                or model:GetAttribute("Legendary") == true
-                or model:GetAttribute("IsLegendary") == true
-                or string.lower(model.Name):find("legend", 1, true) ~= nil
-            AnimalCache[model] = { hp = hp, maxHp = maxHp, isLeg = isLeg, isHorse = isHorseModel(model) }
-        end
-    end
-end
-
-local function scanNPCs()
-    NPCCache = {}
-    local function consider(model)
-        if not model or not model:IsA("Model") then return end
-        if model == LP.Character then return end
-        if PlayersRoot and model.Parent == PlayersRoot then return end
-        if AnimalsRoot and model.Parent == AnimalsRoot then return end
-        if isAnimalName(model.Name) then return end
-        local hum = model:FindFirstChildOfClass("Humanoid")
-        if not hum then return end
-        if Players:FindFirstChild(model.Name) then return end
-        NPCCache[model] = { hp = hum.Health, maxHp = hum.MaxHealth or 0, name = model.Name, isAI = isNPCAI(model) }
-    end
-    if NPCRoot then for _, m in ipairs(NPCRoot:GetChildren()) do consider(m) end end
-    if Entities then for _, m in ipairs(Entities:GetChildren()) do consider(m) end end
-    for _, child in ipairs(Workspace:GetChildren()) do if child:IsA("Model") and child:FindFirstChildOfClass("Humanoid") then consider(child) end end
-    for _, tag in ipairs({"NPC", "AI", "Enemy", "Bandit", "Guard", "Mob"}) do
-        for _, obj in ipairs(CS:GetTagged(tag)) do consider(obj) end
-    end
-end
-
-local function scanOres()
-    OreCache = {}
-    if not MiningRoot or not MiningRoot.Parent then return end
-    for _, oreFolder in ipairs(MiningRoot:GetChildren()) do
-        local oreType = oreFolder.Name
-        for _, model in ipairs(oreFolder:GetChildren()) do
-            if model:IsA("Model") or model:IsA("BasePart") then
-                local bp = safeBasePart(model)
-                if bp and bp.Transparency < 0.9 then
-                    local remaining = 1
-                    local depleted = false
-                    local info = model:FindFirstChild("DepositInfo", true)
-                    if info then
-                        local remObj = info:FindFirstChild("OreRemaining")
-                        if remObj and (remObj:IsA("NumberValue") or remObj:IsA("IntValue")) then remaining = remObj.Value end
-                        local dep = info:FindFirstChild("Depleted")
-                        if dep and dep:IsA("BoolValue") and dep.Value then depleted = true end
-                    else
-                        local attr = model:GetAttribute("OreRemaining") or model:GetAttribute("Remaining")
-                        if type(attr) == "number" then remaining = attr end
-                    end
-                    if not depleted and remaining > 0 then
-                        OreCache[model] = { bp = bp, oreType = oreType, remaining = remaining }
-                    end
-                end
-            end
-        end
-    end
-end
-
-local ITEM_KEYWORDS = { "watermelon", "melon", "apple", "banana", "food", "meat", "berry", "fruit", "coin", "cash", "money", "bag", "pouch", "ammo", "bullet", "herb", "plant", "pickup", "supply", "crate", "chest", "gold", "nugget", "ore" }
-local BAD_KEYWORDS = { "body", "scope", "scopeBody", "barrel", "stock", "trigger", "grip", "cylinder", "revolver", "rifle", "shotgun", "pistol", "gun", "weapon", "tool", "hat", "shirt", "pants", "arm", "leg", "torso", "head", "character", "humanoid" }
-
-local function isBadName(name)
-    local ln = string.lower(name)
-    for _, kw in ipairs(BAD_KEYWORDS) do
-        if ln == string.lower(kw) or ln:find("^" .. string.lower(kw) .. "$") then return true end
-    end
-    return false
-end
-
-local function isDescendantOfCharacterOrTool(obj)
-    if not obj then return true end
-    if LP.Character and (obj == LP.Character or obj:IsDescendantOf(LP.Character)) then return true end
-    if LP:FindFirstChild("Backpack") and obj:IsDescendantOf(LP.Backpack) then return true end
-    for plr, rig in pairs(PlayerModelCache) do if rig and (obj == rig or obj:IsDescendantOf(rig)) then return true end end
-    for animal, _ in pairs(AnimalCache) do if animal and (obj == animal or obj:IsDescendantOf(animal)) then return true end end
-    for npc, _ in pairs(NPCCache) do if npc and (obj == npc or obj:IsDescendantOf(npc)) then return true end end
-    local cur = obj
-    for _ = 1, 4 do
-        if not cur then break end
-        if cur:IsA("Tool") then return true end
-        cur = cur.Parent
-    end
-    return false
-end
-
-local function scanDropped()
-    LootCache = {}
-    MoneyCache = {}
-    local function considerItem(obj)
-        if not obj or not obj.Parent then return end
-        if isDescendantOfCharacterOrTool(obj) then return end
-        if obj:FindFirstChildOfClass("Humanoid") or obj:FindFirstChildOfClass("VehicleSeat") then return end
-        local ln = string.lower(obj.Name)
-        local hasPrompt = obj:FindFirstChildOfClass("ProximityPrompt") ~= nil or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
-        local hasClick = obj:FindFirstChildOfClass("ClickDetector") ~= nil or obj:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
-        if not (hasPrompt or hasClick) then return end
-        if isBadName(obj.Name) then return end
-        local pos = getPos(obj)
-        if not pos then return end
-        local isMoney = ln:find("money", 1, true) or ln:find("cash", 1, true) or ln:find("coin", 1, true) or ln:find("bag", 1, true) or ln:find("gold", 1, true)
-        if isMoney then MoneyCache[obj] = { pos = pos }; return end
-        for _, kw in ipairs(ITEM_KEYWORDS) do
-            if ln:find(kw, 1, true) then LootCache[obj] = { pos = pos }; return end
-        end
-    end
-    for _, containerName in ipairs({"DroppedItems", "Items", "Loot", "Pickups", "Drops", "WORKSPACE_Interactables"}) do
-        local cont = Workspace:FindFirstChild(containerName)
-        if cont then for _, child in ipairs(cont:GetChildren()) do considerItem(child) end end
-    end
-    for _, tag in ipairs({"Money", "Cash", "MoneyBag", "GoldBar", "DroppedItem", "Loot", "LootChest", "Pickup", "Watermelon", "Food"}) do
-        for _, obj in ipairs(CS:GetTagged(tag)) do considerItem(obj) end
-    end
-end
-
-local function scanThunder()
-    ThunderCache = {}
-    if not GeometryRoot or not GeometryRoot.Parent then return end
-    for _, d in ipairs(GeometryRoot:GetChildren()) do
-        if d:IsA("Model") then
-            local found = false
-            for _, desc in ipairs(d:GetDescendants()) do
-                if desc:IsA("ParticleEmitter") then
-                    local n = string.lower(desc.Name)
-                    if desc.Name == Config.ThunderParticle or n:find("strike", 1, true) or n:find("thunder", 1, true) or n:find("lightning", 1, true) then
-                        found = true; break
-                    end
-                end
-            end
-            if found then ThunderCache[d] = true end
-        end
-    end
-end
-
-task.spawn(function() while LP.Parent do pcall(scanPlayers); task.wait(0.6) end end)
-task.spawn(function() while LP.Parent do pcall(scanAnimals); task.wait(1.5) end end)
-task.spawn(function() while LP.Parent do pcall(scanNPCs); task.wait(1.5) end end)
-task.spawn(function() while LP.Parent do pcall(scanOres); task.wait(Config.OreRefreshRate) end end)
-task.spawn(function() while LP.Parent do pcall(scanDropped); task.wait(2.0) end end)
-task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
-
--- ============================================================
--- AIMBOT + FOV + RECOIL
--- ============================================================
-local function IsVisible(targetPos, checkPart)
-    local cam = Workspace.CurrentCamera
-    if not cam then return false end
-    local origin = cam.CFrame.Position
-    local dir = targetPos - origin
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local exclude = {}
-    if LP.Character then table.insert(exclude, LP.Character) end
-    if checkPart then table.insert(exclude, checkPart) end
-    params.FilterDescendantsInstances = exclude
-    local hit = Workspace:Raycast(origin, dir, params)
-    return hit == nil or (checkPart and hit.Instance:IsDescendantOf(checkPart))
-end
-
-local function isAimbotKeyDown()
-    if Config.AimbotKey == "MouseButton2" then
-        return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-    elseif Config.AimbotKey == "MouseButton1" then
-        return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
-    else
-        local ok, kc = pcall(function() return Enum.KeyCode[Config.AimbotKey] end)
-        return ok and kc and UIS:IsKeyDown(kc) or false
-    end
-end
-
-local lastAimSearch = 0
-local FindAimTarget = function()
-    local now = os.clock()
-    if now - lastAimSearch < 0.04 then return nil, nil end
-    lastAimSearch = now
-    local cam = Workspace.CurrentCamera
-    if not cam then return nil, nil end
-    local my = MyPos()
-    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-    local best, bestPart, bestDist = nil, nil, Config.AimbotFOV
-    if Config.AimbotPlayers then
-        for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LP and not (Config.AimbotExcludeFriends and IsFriend(plr)) then
-                local rig = PlayerModelCache[plr] or plr.Character
-                if rig then
-                    local hum = rig:FindFirstChildOfClass("Humanoid")
-                    if hum and (hum.Health > 0 or not Config.AimbotIgnoreDead) then
-                        local hitPart = rig:FindFirstChild(Config.AimbotHitPart, true) or safeBasePart(rig)
-                        if hitPart and hitPart:IsA("BasePart") then
-                            local dist3 = (hitPart.Position - my).Magnitude
-                            if dist3 <= Config.AimbotMaxDist then
-                                local sp, onScreen = ScreenPos(hitPart.Position)
-                                if onScreen then
-                                    local d2 = (sp - center).Magnitude
-                                    if d2 < bestDist and (not Config.AimbotVisibleOnly or IsVisible(hitPart.Position, rig)) then
-                                        best, bestPart, bestDist = plr, hitPart, d2
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    if Config.AimbotAnimals then
-        for animal, info in pairs(AnimalCache) do
-            if animal.Parent and info.hp > 0 then
-                local hitPart = safeBasePart(animal)
-                if hitPart then
-                    local dist3 = (hitPart.Position - my).Magnitude
-                    if dist3 <= Config.AimbotMaxDist then
-                        local sp, onScreen = ScreenPos(hitPart.Position)
-                        if onScreen then
-                            local d2 = (sp - center).Magnitude
-                            if d2 < bestDist and (not Config.AimbotVisibleOnly or IsVisible(hitPart.Position, animal)) then
-                                best, bestPart, bestDist = animal, hitPart, d2
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    if Config.AimbotNPC then
-        for npc, info in pairs(NPCCache) do
-            if npc.Parent and info.hp > 0 then
-                local hitPart = safeBasePart(npc)
-                if hitPart then
-                    local dist3 = (hitPart.Position - my).Magnitude
-                    if dist3 <= Config.AimbotMaxDist then
-                        local sp, onScreen = ScreenPos(hitPart.Position)
-                        if onScreen then
-                            local d2 = (sp - center).Magnitude
-                            if d2 < bestDist and (not Config.AimbotVisibleOnly or IsVisible(hitPart.Position, npc)) then
-                                best, bestPart, bestDist = npc, hitPart, d2
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return best, bestPart
-end
-
-local function ApplyAimbot()
-    if not Config.AimbotEnabled or Config.StreamMode then return end
-    local cam = Workspace.CurrentCamera
-    if not cam then return end
-    local _, part = FindAimTarget()
-    if part and part:IsA("BasePart") then
-        local cur = cam.CFrame
-        local newCF = CFrame.new(cur.Position, part.Position)
-        local s = math.clamp(Config.AimbotSmooth or 0, 0, 10)
-        local alpha = 1 - (s / 10) * 0.95
-        alpha = math.clamp(alpha, 0.02, 1)
-        cam.CFrame = cur:Lerp(newCF, alpha)
-    end
-    if Config.AimbotRecoilControl and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-        local cur = cam.CFrame
-        local look = cur.LookVector
-        local adjusted = Vector3.new(look.X, look.Y * 0.94, look.Z).Unit
-        cam.CFrame = CFrame.new(cur.Position, cur.Position + adjusted)
-    end
-end
-
-local fovCircle = nil
-local function UpdateFOVCircle()
-    if not hasDrawing then return end
-    if not Config.AimbotEnabled or not Config.ShowFOV or Config.StreamMode then
-        if fovCircle then fovCircle.Visible = false end
-        return
-    end
-    local cam = Workspace.CurrentCamera
-    if not cam then return end
-    if not fovCircle then
-        fovCircle = NewDrawing("Circle", { Thickness = 1.5, Filled = false, Color = rgb(Config.Colors.FOV), Visible = true })
-    end
-    if fovCircle then
-        fovCircle.Radius = Config.AimbotFOV
-        fovCircle.Color = rgb(Config.Colors.FOV)
-        fovCircle.Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-        fovCircle.Visible = true
-    end
-end
-
--- ============================================================
--- RADAR
--- ============================================================
-local radarBg, radarBorder, radarCenter, radarDots = nil, nil, nil, {}
-local radarLabels = {}
-
-local function CompassLetters()
-    if Config.Language == "en" then return { N = "N", S = "S", W = "W", E = "E" }
-    elseif Config.Language == "es" then return { N = "N", S = "S", W = "O", E = "E" }
-    else return { N = "N", S = "S", W = "L", E = "O" } end
-end
-
-local function EnsureRadar()
-    if not Config.RadarEnabled or not hasDrawing then return end
-    if not radarBg then
-        radarBg = NewDrawing("Square", { Size = Vector2.new(Config.RadarSize, Config.RadarSize), Color = Color3.fromRGB(14, 14, 18), Thickness = 0, Filled = true, Transparency = 0.35, Visible = true })
-        radarBorder = NewDrawing("Square", { Size = Vector2.new(Config.RadarSize, Config.RadarSize), Color = rgb(Config.Colors.Radar), Thickness = 1, Filled = false, Visible = true })
-        radarCenter = NewDrawing("Circle", { Radius = 4, Color = rgb(Config.Colors.RadarUser), Filled = true, Visible = true })
-    end
-    local letters = CompassLetters()
-    for _, pos in ipairs({"N", "S", "W", "E"}) do
-        if not radarLabels[pos] then
-            radarLabels[pos] = NewDrawing("Text", { Size = 12, Center = true, Outline = true, Color = rgb(Config.Colors.Radar), Visible = true, Text = letters[pos] or pos })
-        end
-    end
-end
-
-local function UpdateRadar()
-    if not hasDrawing then return end
-    if not Config.RadarEnabled or Config.StreamMode then
-        if radarBg then radarBg.Visible = false end
-        if radarBorder then radarBorder.Visible = false end
-        if radarCenter then radarCenter.Visible = false end
-        for _, l in pairs(radarLabels) do pcall(function() l.Visible = false end) end
-        for _, dot in pairs(radarDots) do pcall(function() dot.Visible = false end) end
-        return
-    end
-    EnsureRadar()
-    local cam = Workspace.CurrentCamera
-    if not cam or not radarBg then return end
-    local vp = cam.ViewportSize
-    local baseX = vp.X - Config.RadarSize - 16
-    local baseY = 16
-    radarBg.Size = Vector2.new(Config.RadarSize, Config.RadarSize); radarBg.Position = Vector2.new(baseX, baseY)
-    radarBorder.Size = Vector2.new(Config.RadarSize, Config.RadarSize); radarBorder.Position = Vector2.new(baseX, baseY); radarBorder.Color = rgb(Config.Colors.Radar)
-    radarBg.Visible = true; radarBorder.Visible = true
-    local cx0 = baseX + Config.RadarSize / 2
-    local cy0 = baseY + Config.RadarSize / 2
-    if radarCenter then
-        radarCenter.Position = Vector2.new(cx0, cy0); radarCenter.Color = rgb(Config.Colors.RadarUser); radarCenter.Visible = true
-    end
-    local letters = CompassLetters()
-    local lblPos = { N = Vector2.new(cx0, baseY + 8), S = Vector2.new(cx0, baseY + Config.RadarSize - 8), W = Vector2.new(baseX + 10, cy0), E = Vector2.new(baseX + Config.RadarSize - 10, cy0) }
-    for k, v in pairs(lblPos) do
-        local l = radarLabels[k]
-        if l then l.Text = letters[k] or k; l.Position = v; l.Color = rgb(Config.Colors.Radar); l.Visible = true end
-    end
-    local my = MyPos()
-    local seen = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP then
-            local rig = PlayerModelCache[plr] or plr.Character
-            local pos = getPos(rig)
-            if pos then
-                local rel = pos - my
-                local dist = rel.Magnitude
-                if dist <= Config.RadarRange then
-                    local ang = math.atan2(rel.X, rel.Z)
-                    local r = (dist / Config.RadarRange) * (Config.RadarSize / 2 - 5)
-                    local cx = cx0 + math.sin(ang) * r
-                    local cy = cy0 + math.cos(ang) * r
-                    local dot = radarDots[plr]
-                    if not dot then
-                        dot = NewDrawing("Circle", { Radius = 3, Color = Color3.fromRGB(255, 255, 255), Filled = true, Visible = true })
-                        radarDots[plr] = dot
-                    end
-                    if dot then dot.Position = Vector2.new(cx, cy); dot.Color = getRoleColorForPlayer(plr, rig); dot.Visible = true; seen[plr] = true end
-                end
-            end
-        end
-    end
-    for plr, dot in pairs(radarDots) do if not seen[plr] and dot then pcall(function() dot.Visible = false end) end end
-end
-
--- ============================================================
--- ESP RENDER
--- ============================================================
-local seenFrame = {}
-local lastRender = 0
-local errorCooldown = 0
-
-local function EnsureDrawings(obj)
-    local d = drawings[obj]
-    if not d then d = {}; drawings[obj] = d end
-    return d
-end
-
-local function DrawBoxAndHead(d, sp, h, w, color, boxColor, fillColor, headColor)
-    if not hasDrawing then return end
-    if Config.ESP_BoxFill then
-        if not d.fill then d.fill = NewDrawing("Square", { Filled = true, Thickness = 0, Transparency = 0.72 }) end
-        if d.fill then d.fill.Size = Vector2.new(w, h); d.fill.Position = Vector2.new(sp.X - w / 2, sp.Y - h / 2); d.fill.Color = fillColor; d.fill.Visible = true end
-    elseif d.fill then d.fill.Visible = false end
-    if Config.ESP_Box then
-        if not d.box then d.box = NewDrawing("Square", { Filled = false, Thickness = 1.5 }) end
-        if d.box then d.box.Size = Vector2.new(w, h); d.box.Position = Vector2.new(sp.X - w / 2, sp.Y - h / 2); d.box.Color = boxColor; d.box.Visible = true end
-    elseif d.box then d.box.Visible = false end
-    if Config.ESP_HeadCircle then
-        if not d.headCircle then d.headCircle = NewDrawing("Circle", { Filled = false, Thickness = 1.5 }) end
-        if d.headCircle then d.headCircle.Position = Vector2.new(sp.X, sp.Y - h / 2 + math.max(w * 0.18, 5)); d.headCircle.Radius = math.clamp(w * 0.18, 3, 14); d.headCircle.Color = headColor; d.headCircle.Visible = true end
-    elseif d.headCircle then d.headCircle.Visible = false end
-    if Config.ESP_HeadPoint then
-        if not d.headPoint then d.headPoint = NewDrawing("Circle", { Filled = true, Radius = 2 }) end
-        if d.headPoint then d.headPoint.Position = Vector2.new(sp.X, sp.Y - h / 2 + math.max(w * 0.18, 5)); d.headPoint.Color = headColor; d.headPoint.Visible = true end
-    elseif d.headPoint then d.headPoint.Visible = false end
-end
-
-local function RenderESP()
-    local now = os.clock()
-    if now - lastRender < 1 / Config.RenderHz then return end
-    lastRender = now
-    if now < errorCooldown then return end
-    if Config.StreamMode then
-        for _, d in pairs(drawings) do
-            if d.box then d.box.Visible = false end
-            if d.fill then d.fill.Visible = false end
-            if d.headCircle then d.headCircle.Visible = false end
-            if d.headPoint then d.headPoint.Visible = false end
-            if d.name then d.name.Visible = false end
-        end
-        for obj, _ in pairs(highlights) do RemoveHighlight(obj) end
-        return
-    end
-    seenFrame = {}
-    local cam = Workspace.CurrentCamera
-    if not cam then return end
-    local my = MyPos()
-    local C = Config.Colors
-    local boxColor = rgb(C.Box)
-    local fillColor = rgb(C.BoxFill)
-    local headColor = rgb(C.Head)
-    local ok, err = pcall(function()
-        if Config.ESP_Players then
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LP then
-                    local rig = PlayerModelCache[plr] or plr.Character
-                    if rig and rig.Parent then
-                        local hum = rig:FindFirstChildOfClass("Humanoid")
-                        local pos3 = getPos(rig)
-                        if pos3 and (not hum or hum.Health > 0) then
-                            local dist = (pos3 - my).Magnitude
-                            if dist <= Config.MaxPlayerDist then
-                                local col = getRoleColorForPlayer(plr, rig)
-                                EnsureHighlight(rig, col)
-                                seenFrame[rig] = true
-                                local sp, onScreen = ScreenPos(pos3 + Vector3.new(0, 2, 0))
-                                if onScreen then
-                                    local h = math.clamp(1600 / math.max(dist, 1), 22, 280)
-                                    local w = h * 0.55
-                                    local d = EnsureDrawings(rig)
-                                    DrawBoxAndHead(d, sp, h, w, col, boxColor, fillColor, headColor)
-                                    if not d.name then d.name = NewDrawing("Text", { Size = 13, Center = true, Outline = true }) end
-                                    if d.name then
-                                        local hpTxt = Config.ESP_Health and hum and string.format(" [%d]", math.floor(hum.Health)) or ""
-                                        local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                        d.name.Text = plr.Name .. hpTxt .. distTxt
-                                        d.name.Color = col
-                                        d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
-                                        d.name.Visible = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if Config.ESP_NPC then
-            for npc, info in pairs(NPCCache) do
-                if npc.Parent then
-                    if (info.isAI and Config.ESP_NPCAI) or (not info.isAI) then
-                        local pos3 = getPos(npc)
-                        if pos3 then
-                            local dist = (pos3 - my).Magnitude
-                            if dist <= Config.MaxNPCDist then
-                                local col = info.isAI and rgb(C.NPCAI) or rgb(C.NPC)
-                                EnsureHighlight(npc, col)
-                                seenFrame[npc] = true
-                                local sp, onScreen = ScreenPos(pos3 + Vector3.new(0, 2, 0))
-                                if onScreen then
-                                    local h = math.clamp(1500 / math.max(dist, 1), 22, 260)
-                                    local w = h * 0.55
-                                    local d = EnsureDrawings(npc)
-                                    DrawBoxAndHead(d, sp, h, w, col, boxColor, fillColor, headColor)
-                                    if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
-                                    if d.name then
-                                        local tag = info.isAI and "[NPC IA] " or "[NPC] "
-                                        local hpTxt = Config.ESP_Health and string.format(" [%d]", math.floor(info.hp)) or ""
-                                        local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                        d.name.Text = tag .. npc.Name .. hpTxt .. distTxt
-                                        d.name.Color = col
-                                        d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
-                                        d.name.Visible = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if Config.ESP_Animals then
-            for animal, info in pairs(AnimalCache) do
-                if animal.Parent then
-                    local isThunder = ThunderCache[animal] == true
-                    local show = false
-                    local color = rgb(C.NormalAnimal)
-                    local prefix = ""
-                    if isThunder and Config.ESP_Thunder then show = true; color = rgb(C.Thunder); prefix = "⚡ "
-                    elseif info.isLeg and Config.ESP_Legendary then show = true; color = rgb(C.Legendary); prefix = "★ "
-                    elseif info.isHorse and Config.ESP_Horse then show = true; color = rgb(C.Horse); prefix = "🐎 "
-                    elseif Config.ESP_NormalAnimal then show = true; color = rgb(C.NormalAnimal) end
-                    if show then
-                        local pos3 = getPos(animal)
-                        if pos3 then
-                            local dist = (pos3 - my).Magnitude
-                            if dist <= Config.MaxAnimalDist then
-                                EnsureHighlight(animal, color)
-                                seenFrame[animal] = true
-                                local sp, onScreen = ScreenPos(pos3 + Vector3.new(0, 2, 0))
-                                if onScreen then
-                                    local h = math.clamp(1600 / math.max(dist, 1), 20, 240)
-                                    local w = h * 0.65
-                                    local d = EnsureDrawings(animal)
-                                    DrawBoxAndHead(d, sp, h, w, color, boxColor, fillColor, headColor)
-                                    if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
-                                    if d.name then
-                                        local hpTxt = Config.ESP_Health and string.format(" [%d]", math.floor(info.hp)) or ""
-                                        local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                        d.name.Text = prefix .. animal.Name .. hpTxt .. distTxt
-                                        d.name.Color = color
-                                        d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
-                                        d.name.Visible = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if Config.ESP_Ores then
-            for model, info in pairs(OreCache) do
-                if model.Parent and info.bp and info.bp.Parent then
-                    local pos3 = info.bp.Position
-                    local dist = (pos3 - my).Magnitude
-                    if dist <= Config.MaxOreDist then
-                        local color = rgb(C.Ore)
-                        EnsureHighlight(model, color)
-                        seenFrame[model] = true
-                        local sp, onScreen = ScreenPos(pos3 + Vector3.new(0, 1.5, 0))
-                        if onScreen then
-                            local d = EnsureDrawings(model)
-                            if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
-                            if d.name then
-                                local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                d.name.Text = string.format("%s [%d]%s", info.oreType, info.remaining, distTxt)
-                                d.name.Color = color
-                                d.name.Position = sp
-                                d.name.Visible = true
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if Config.ESP_Money then
-            for obj, info in pairs(MoneyCache) do
-                if obj.Parent and info.pos then
-                    local dist = (info.pos - my).Magnitude
-                    if dist <= Config.MaxMoneyDist then
-                        local color = rgb(C.Money)
-                        EnsureHighlight(obj, color)
-                        seenFrame[obj] = true
-                        local sp, onScreen = ScreenPos(info.pos + Vector3.new(0, 1, 0))
-                        if onScreen then
-                            local d = EnsureDrawings(obj)
-                            if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
-                            if d.name then
-                                local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                d.name.Text = "[$] " .. obj.Name .. distTxt
-                                d.name.Color = color
-                                d.name.Position = sp
-                                d.name.Visible = true
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        if Config.ESP_Loot then
-            for obj, info in pairs(LootCache) do
-                if obj.Parent and info.pos then
-                    local dist = (info.pos - my).Magnitude
-                    if dist <= Config.MaxLootDist then
-                        local color = rgb(C.Loot)
-                        EnsureHighlight(obj, color)
-                        seenFrame[obj] = true
-                        local sp, onScreen = ScreenPos(info.pos + Vector3.new(0, 1, 0))
-                        if onScreen then
-                            local d = EnsureDrawings(obj)
-                            if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
-                            if d.name then
-                                local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                d.name.Text = "[ITEM] " .. obj.Name .. distTxt
-                                d.name.Color = color
-                                d.name.Position = sp
-                                d.name.Visible = true
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end)
+    local ok, rerr = pcall(fn)
+    loadingInProgress[entry.name] = nil
     if not ok then
-        errorCooldown = now + 1.0
-        warn("[CHINON HUB] RenderESP erro: " .. tostring(err))
+        print("[CHINON HUB] Runtime falhou (" .. entry.name .. "): " .. tostring(rerr))
+        return false, rerr
     end
-    for obj, d in pairs(drawings) do
-        if not seenFrame[obj] or not obj.Parent then
-            if d.box then d.box.Visible = false end
-            if d.fill then d.fill.Visible = false end
-            if d.headCircle then d.headCircle.Visible = false end
-            if d.headPoint then d.headPoint.Visible = false end
-            if d.name then d.name.Visible = false end
-        end
-    end
-    for obj, _ in pairs(highlights) do
-        if not seenFrame[obj] or not obj.Parent then RemoveHighlight(obj) end
-    end
+
+    loadedScripts[entry.name] = { fn = fn, body = body, entry = entry }
+    _G._ChinonLoaderState.activeEntry = entry.name
+    print("[CHINON HUB] Carregado: " .. entry.name)
+    return true
 end
 
--- ============================================================
--- UI
--- ============================================================
+-- SPY READER
+local SpyLogs = {}
+local internalSpyOn = false
+local internalSpyHook = nil
+
+local function StringifyValue(v, depth)
+    depth = depth or 0
+    if depth > 4 then return "..." end
+    local t = type(v)
+    if t == "string" then return string.format("%q", v) end
+    if t == "number" or t == "boolean" or t == "nil" then return tostring(v) end
+    if t == "table" then
+        local parts = {}
+        for k, val in pairs(v) do table.insert(parts, tostring(k) .. " = " .. StringifyValue(val, depth + 1)) end
+        return "{ " .. table.concat(parts, ", ") .. " }"
+    end
+    if t == "Instance" then
+        local ok, full = pcall(function() return v:GetFullName() end)
+        return ok and full or "<Instance>"
+    end
+    return "<" .. t .. ">"
+end
+
+local function ExtractRemoteInfo(raw)
+    local info = { raw = raw, path = nil, remoteName = nil, direction = "Desconhecida", argsStr = nil, parsedArgs = nil, summary = {} }
+    if type(raw) ~= "string" then return info end
+    local text = raw
+    local svc, sub = text:match('GetService%s*%(%s*["\']([^"\']+)["\']%s*%)%.([%w_%.]+)')
+    if not svc then
+        svc, sub = text:match('game%.([%w_%.]+)')
+        if svc then
+            local first, rest = svc:match('^([%w_]+)%.(.+)$')
+            if first then svc, sub = first, rest end
+        end
+    end
+    if svc and sub then
+        local clean = sub:gsub(":[%w_]+$", ""):gsub("%.FireServer$", ""):gsub("%.InvokeServer$", "")
+        info.path = svc .. "." .. clean
+        info.remoteName = clean:match("([%w_]+)$") or clean
+    end
+    if not info.remoteName then
+        local rn = text:match('["\']([%w_]+)["\']%s*:?%s*(?:FireServer|InvokeServer|OnClientEvent)') or text:match('Remotes%.([%w_%.]+)')
+        if rn then info.remoteName = rn:match("([%w_]+)$") or rn; info.path = "ReplicatedStorage.Remotes." .. rn end
+    end
+    if text:find("FireServer") then info.direction = "FireServer"
+    elseif text:find("InvokeServer") then info.direction = "InvokeServer"
+    elseif text:find("OnClientEvent") or text:find("firesignal") then info.direction = "OnClientEvent"
+    elseif text:find("OnServerEvent") then info.direction = "OnServerEvent" end
+    local firstBrace = text:find("{", 1, true)
+    if firstBrace then
+        local lastBrace = text:match(".*()}")
+        if lastBrace and lastBrace > firstBrace then info.argsStr = text:sub(firstBrace, lastBrace) end
+    else
+        local callArgs = text:match("%(([^%(%)]+)%)%s*$")
+        if callArgs then info.argsStr = callArgs end
+    end
+    if info.argsStr then
+        if Cap.loadstring then
+            local fn = loadstring("return " .. info.argsStr)
+            if fn then
+                local ok, res = pcall(fn)
+                if ok then info.parsedArgs = type(res) == "table" and res or { res } end
+            end
+        end
+        if not info.parsedArgs then
+            local okj, dec = pcall(HttpSvc.JSONDecode, HttpSvc, info.argsStr)
+            if okj and type(dec) == "table" then info.parsedArgs = dec end
+        end
+    end
+    local function walk(tbl, prefix)
+        if type(tbl) ~= "table" then return end
+        for k, v in pairs(tbl) do
+            local fullKey = prefix and (prefix .. "." .. tostring(k)) or tostring(k)
+            if type(v) == "table" then walk(v, fullKey)
+            else
+                local lk = string.lower(tostring(k))
+                if lk:find("amount") or lk:find("damage") or lk:find("dmg") or lk:find("target")
+                    or lk:find("source") or lk:find("skill") or lk:find("element") or lk:find("uid")
+                    or lk:find("hp") or lk:find("bits") or lk:find("stat") then
+                    table.insert(info.summary, fullKey .. " = " .. tostring(v))
+                end
+            end
+        end
+    end
+    if type(info.parsedArgs) == "table" then walk(info.parsedArgs, nil) end
+    return info
+end
+
+local function AddSpyLog(raw, source)
+    local info = ExtractRemoteInfo(raw)
+    info.source = source or "manual"
+    info.time = os.time()
+    table.insert(SpyLogs, 1, info)
+    if #SpyLogs > 50 then table.remove(SpyLogs) end
+    return info
+end
+
+local function StartInternalSpy()
+    if internalSpyHook or not (Cap.hookmetamethod and Cap.getnamecall) then return false end
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if internalSpyOn and (method == "FireServer" or method == "InvokeServer") then
+            local args = {...}
+            local name = "?"
+            pcall(function() name = self:GetFullName() end)
+            AddSpyLog(name .. ":" .. method .. "(" .. StringifyValue(args) .. ")", "interno")
+        end
+        return oldNamecall(self, ...)
+    end)
+    internalSpyHook = oldNamecall
+    return true
+end
+
+-- THEME
+local Theme = {
+    bg        = Color3.fromRGB(10, 10, 13),
+    panel     = Color3.fromRGB(16, 16, 20),
+    panel2    = Color3.fromRGB(23, 23, 28),
+    card      = Color3.fromRGB(19, 19, 24),
+    border    = Color3.fromRGB(40, 40, 48),
+    text      = Color3.fromRGB(240, 240, 245),
+    textDim   = Color3.fromRGB(160, 160, 174),
+    textMute  = Color3.fromRGB(105, 105, 118),
+    accent    = Color3.fromRGB(230, 45, 55),
+    accentDim = Color3.fromRGB(140, 28, 36),
+    green     = Color3.fromRGB(45, 180, 100),
+    greenDark = Color3.fromRGB(25, 110, 65),
+    blue      = Color3.fromRGB(50, 115, 185),
+    grayBtn   = Color3.fromRGB(38, 38, 46),
+}
+
 local playerGui = LP:WaitForChild("PlayerGui")
 local Gui = Instance.new("ScreenGui")
-Gui.Name = "ChinonHubTWW"
+Gui.Name = "ChinonHubMain"
 Gui.ResetOnSpawn = false
 Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-Gui.DisplayOrder = 60
+Gui.DisplayOrder = 70
 Gui.Parent = playerGui
 
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 780, 0, 500)
-Main.Position = UDim2.new(0.5, -390, 0.5, -250)
-Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
+Main.Size = UDim2.new(0, 760, 0, 500)
+Main.Position = UDim2.new(0.5, -380, 0.5, -250)
+Main.BackgroundColor3 = Theme.bg
 Main.BorderSizePixel = 0
 Main.Active = true
-Main.Draggable = false
 Main.ClipsDescendants = true
 Main.Parent = Gui
 Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
-local strokeMain = Instance.new("UIStroke"); strokeMain.Color = Color3.fromRGB(44, 44, 54); strokeMain.Thickness = 1; strokeMain.Parent = Main
+local strokeMain = Instance.new("UIStroke"); strokeMain.Color = Theme.border; strokeMain.Thickness = 1; strokeMain.Parent = Main
 
 local dragTarget, dragStart, dragOrigin = nil, nil, nil
 UIS.InputChanged:Connect(function(i)
@@ -1043,7 +326,7 @@ end)
 
 local TopBar = Instance.new("Frame")
 TopBar.Size = UDim2.new(1, 0, 0, 56)
-TopBar.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
+TopBar.BackgroundColor3 = Theme.panel
 TopBar.BorderSizePixel = 0
 TopBar.Active = true
 TopBar.Parent = Main
@@ -1058,32 +341,25 @@ local Logo = Instance.new("Frame")
 Logo.Size = UDim2.new(0, 36, 0, 36); Logo.Position = UDim2.new(0, 12, 0, 10)
 Logo.BackgroundColor3 = Color3.fromRGB(38, 14, 16); Logo.BorderSizePixel = 0; Logo.Parent = TopBar
 Instance.new("UICorner", Logo).CornerRadius = UDim.new(0, 8)
-local strokeLogo = Instance.new("UIStroke"); strokeLogo.Color = Color3.fromRGB(230, 45, 55); strokeLogo.Thickness = 1.5; strokeLogo.Parent = Logo
+local strokeLogo = Instance.new("UIStroke"); strokeLogo.Color = Theme.accent; strokeLogo.Thickness = 1.5; strokeLogo.Parent = Logo
 local LogoTxt = Instance.new("TextLabel")
 LogoTxt.Size = UDim2.new(1, 0, 1, 0); LogoTxt.BackgroundTransparency = 1
-LogoTxt.Text = "C"; LogoTxt.TextColor3 = Color3.fromRGB(230, 45, 55); LogoTxt.Font = Enum.Font.GothamBlack; LogoTxt.TextSize = 20; LogoTxt.Parent = Logo
+LogoTxt.Text = "C"; LogoTxt.TextColor3 = Theme.accent; LogoTxt.Font = Enum.Font.GothamBlack; LogoTxt.TextSize = 20; LogoTxt.Parent = Logo
 
 local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(0, 300, 0, 24); Title.Position = UDim2.new(0.5, -150, 0, 9)
 Title.BackgroundTransparency = 1; Title.Text = "CHINON HUB"
-Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamBlack; Title.TextSize = 19; Title.Parent = TopBar
+Title.TextColor3 = Theme.text; Title.Font = Enum.Font.GothamBlack; Title.TextSize = 19; Title.Parent = TopBar
 
 local SubTitle = Instance.new("TextLabel")
-SubTitle.Size = UDim2.new(0, 320, 0, 14); SubTitle.Position = UDim2.new(0.5, -160, 0, 33)
-SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL"
-SubTitle.TextColor3 = Color3.fromRGB(180, 50, 58); SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
-
-local HubBtn = Instance.new("TextButton")
-HubBtn.Size = UDim2.new(0, 60, 0, 28); HubBtn.Position = UDim2.new(1, -138, 0, 14)
-HubBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); HubBtn.Text = "HUB"
-HubBtn.TextColor3 = Color3.fromRGB(235, 235, 240); HubBtn.Font = Enum.Font.GothamBold; HubBtn.TextSize = 11
-HubBtn.AutoButtonColor = false; HubBtn.Parent = TopBar
-Instance.new("UICorner", HubBtn).CornerRadius = UDim.new(0, 6)
+SubTitle.Size = UDim2.new(0, 340, 0, 14); SubTitle.Position = UDim2.new(0.5, -170, 0, 33)
+SubTitle.BackgroundTransparency = 1; SubTitle.Text = "LOADER · SPY · " .. string.upper(EXEC_NAME)
+SubTitle.TextColor3 = Theme.accent; SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
 
 local MinBtn = Instance.new("TextButton")
 MinBtn.Size = UDim2.new(0, 28, 0, 28); MinBtn.Position = UDim2.new(1, -72, 0, 14)
-MinBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); MinBtn.Text = "—"
-MinBtn.TextColor3 = Color3.fromRGB(235, 235, 240); MinBtn.Font = Enum.Font.GothamBold; MinBtn.TextSize = 13
+MinBtn.BackgroundColor3 = Theme.panel2; MinBtn.Text = "—"
+MinBtn.TextColor3 = Theme.text; MinBtn.Font = Enum.Font.GothamBold; MinBtn.TextSize = 13
 MinBtn.AutoButtonColor = false; MinBtn.Parent = TopBar
 Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
 
@@ -1099,10 +375,8 @@ Sidebar.Size = UDim2.new(0, 156, 1, -56); Sidebar.Position = UDim2.new(0, 0, 0, 
 Sidebar.BackgroundColor3 = Color3.fromRGB(14, 14, 17); Sidebar.BorderSizePixel = 0; Sidebar.Parent = Main
 
 local Tabs = {
-    { key = "AIMBOT", label = "Aimbot" },
-    { key = "ESP",    label = "Visual / ESP" },
-    { key = "MUNDO",  label = "Mundo" },
-    { key = "COR",    label = "Cor / RGB" },
+    { key = "JOGOS", label = "Jogo segundos" },
+    { key = "SPY",   label = "Spy Reader" },
     { key = "CONFIG", label = "Config" },
 }
 local TabButtons, Pages = {}, {}
@@ -1127,533 +401,374 @@ for i, tab in ipairs(Tabs) do
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
     local bar = Instance.new("Frame")
     bar.Name = "ActiveBar"; bar.Size = UDim2.new(0, 3, 0, 18); bar.Position = UDim2.new(0, 4, 0.5, -9)
-    bar.BackgroundColor3 = Color3.fromRGB(235, 55, 65); bar.BorderSizePixel = 0; bar.Visible = false; bar.Parent = btn
+    bar.BackgroundColor3 = Theme.accent; bar.BorderSizePixel = 0; bar.Visible = false; bar.Parent = btn
     btn.MouseButton1Click:Connect(function() SelectTab(tab.key) end)
     TabButtons[tab.key] = btn
+
     local page = Instance.new("ScrollingFrame")
     page.Size = UDim2.new(1, -170, 1, -68); page.Position = UDim2.new(0, 160, 0, 60)
     page.BackgroundTransparency = 1; page.BorderSizePixel = 0; page.Visible = false
-    page.ScrollBarThickness = 3; page.ScrollBarImageColor3 = Color3.fromRGB(235, 55, 65)
+    page.ScrollBarThickness = 3; page.ScrollBarImageColor3 = Theme.accent
     page.CanvasSize = UDim2.new(0, 0, 0, 0); page.AutomaticCanvasSize = Enum.AutomaticSize.Y
     page.Parent = Main
     Pages[tab.key] = page
 end
 
-local activeSlider = nil
-UIS.InputChanged:Connect(function(i)
-    if activeSlider and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-        activeSlider.update(i)
-    end
-end)
-UIS.InputEnded:Connect(function(i)
-    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then activeSlider = nil end
-end)
-
 local function MakeCard(parent, title, x, y, w, h)
     local c = Instance.new("Frame")
     c.Size = UDim2.new(0, w, 0, h); c.Position = UDim2.new(0, x, 0, y)
-    c.BackgroundColor3 = Color3.fromRGB(18, 18, 22); c.BorderSizePixel = 0; c.Parent = parent
+    c.BackgroundColor3 = Theme.card; c.BorderSizePixel = 0; c.Parent = parent
     Instance.new("UICorner", c).CornerRadius = UDim.new(0, 10)
-    local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(38, 38, 46); s.Thickness = 1; s.Parent = c
+    local s = Instance.new("UIStroke"); s.Color = Theme.border; s.Thickness = 1; s.Parent = c
     local dot = Instance.new("Frame")
     dot.Size = UDim2.new(0, 6, 0, 6); dot.Position = UDim2.new(0, 12, 0, 13)
-    dot.BackgroundColor3 = Color3.fromRGB(235, 55, 65); dot.BorderSizePixel = 0; dot.Parent = c
+    dot.BackgroundColor3 = Theme.accent; dot.BorderSizePixel = 0; dot.Parent = c
     Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
     local t = Instance.new("TextLabel")
     t.Size = UDim2.new(1, -26, 0, 16); t.Position = UDim2.new(0, 24, 0, 8)
     t.BackgroundTransparency = 1; t.Text = string.upper(title)
-    t.TextColor3 = Color3.fromRGB(155, 155, 170); t.Font = Enum.Font.GothamBold; t.TextSize = 10
+    t.TextColor3 = Theme.textDim; t.Font = Enum.Font.GothamBold; t.TextSize = 10
     t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = c
     return c
 end
 
-local function AddRowSwitch(parent, text, sub, y, state, onChange)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -58, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
-    lbl.BackgroundTransparency = 1; lbl.Text = text
-    lbl.TextColor3 = Color3.fromRGB(232, 232, 238); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = parent
-    if sub and #sub > 0 then
-        local sl = Instance.new("TextLabel")
-        sl.Size = UDim2.new(1, -58, 0, 12); sl.Position = UDim2.new(0, 12, 0, y + 14)
-        sl.BackgroundTransparency = 1; sl.Text = sub
-        sl.TextColor3 = Color3.fromRGB(115, 115, 128); sl.Font = Enum.Font.Gotham; sl.TextSize = 9
-        sl.TextXAlignment = Enum.TextXAlignment.Left; sl.Parent = parent
-    end
-    local track = Instance.new("Frame")
-    track.Size = UDim2.new(0, 36, 0, 18); track.Position = UDim2.new(1, -46, 0, y + 2)
-    track.BackgroundColor3 = state and Color3.fromRGB(235, 55, 65) or Color3.fromRGB(45, 45, 52)
-    track.BorderSizePixel = 0; track.Parent = parent
-    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 14, 0, 14); knob.Position = UDim2.new(0, state and 20 or 2, 0, 2)
-    knob.BackgroundColor3 = Color3.fromRGB(250, 250, 255); knob.BorderSizePixel = 0; knob.Parent = track
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 1, 0); btn.BackgroundTransparency = 1; btn.Text = ""; btn.Parent = track
-    local on = state
-    btn.MouseButton1Click:Connect(function()
-        on = not on
-        track.BackgroundColor3 = on and Color3.fromRGB(235, 55, 65) or Color3.fromRGB(45, 45, 52)
-        knob.Position = UDim2.new(0, on and 20 or 2, 0, 2)
-        if onChange then onChange(on) end
-    end)
-end
+-- JOGOS PAGE
+local jogosPage = Pages["JOGOS"]
+local gameTitle = Instance.new("TextLabel")
+gameTitle.Size = UDim2.new(1, -24, 0, 28); gameTitle.Position = UDim2.new(0, 12, 0, 4)
+gameTitle.BackgroundTransparency = 1; gameTitle.Text = "JOGOS / SCRIPTS"
+gameTitle.TextColor3 = Color3.fromRGB(245, 85, 95); gameTitle.Font = Enum.Font.GothamBlack; gameTitle.TextSize = 20
+gameTitle.TextXAlignment = Enum.TextXAlignment.Left; gameTitle.Parent = jogosPage
 
-local function AddRowSlider(parent, text, y, min, max, value, decimals, onChange, hasInput)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(1, -100, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
-    lbl.BackgroundTransparency = 1; lbl.Text = text
-    lbl.TextColor3 = Color3.fromRGB(232, 232, 238); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = parent
-    local fmt = "%.0f"
-    if (decimals or 0) == 1 then fmt = "%.1f"
-    elseif (decimals or 0) == 2 then fmt = "%.2f"
-    elseif (decimals or 0) == 3 then fmt = "%.3f" end
-    local pill = Instance.new("TextBox")
-    pill.Size = UDim2.new(0, 58, 0, 20); pill.Position = UDim2.new(1, -68, 0, y - 1)
-    pill.BackgroundColor3 = Color3.fromRGB(34, 20, 22); pill.BorderSizePixel = 0
-    pill.Text = string.format(fmt, value); pill.TextColor3 = Color3.fromRGB(245, 95, 105)
-    pill.Font = Enum.Font.GothamBold; pill.TextSize = 10; pill.Parent = parent
-    Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 5)
-    pill.ClearTextOnFocus = false
-    local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -24, 0, 5); bar.Position = UDim2.new(0, 12, 0, y + 22)
-    bar.BackgroundColor3 = Color3.fromRGB(38, 38, 46); bar.BorderSizePixel = 0; bar.Active = true; bar.Parent = parent
-    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-    local ratio = math.clamp((value - min) / math.max(max - min, 0.0001), 0, 1)
-    local fill = Instance.new("Frame")
-    fill.Size = UDim2.new(ratio, 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(235, 55, 65)
-    fill.BorderSizePixel = 0; fill.Parent = bar
-    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 10, 0, 10); knob.Position = UDim2.new(ratio, -5, 0.5, -5)
-    knob.BackgroundColor3 = Color3.fromRGB(250, 250, 255); knob.BorderSizePixel = 0; knob.Parent = bar
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-    local function applyValue(val)
-        val = math.clamp(tonumber(val) or value, min, max)
-        fill.Size = UDim2.new((val - min) / math.max(max - min, 0.0001), 0, 1, 0)
-        knob.Position = UDim2.new((val - min) / math.max(max - min, 0.0001), -5, 0.5, -5)
-        pill.Text = string.format(fmt, val)
-        if onChange then onChange(val) end
-    end
-    bar.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            activeSlider = {
-                update = function(m)
-                    local rel = math.clamp((m.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-                    applyValue(min + (max - min) * rel)
-                end
-            }
+local gameInfoLbl = Instance.new("TextLabel")
+gameInfoLbl.Size = UDim2.new(1, -24, 0, 18); gameInfoLbl.Position = UDim2.new(0, 12, 0, 36)
+gameInfoLbl.BackgroundTransparency = 1
+gameInfoLbl.Text = "Jogo atual: " .. GameInfo.name .. " (" .. tostring(GameInfo.placeId) .. ") · " .. GameInfo.creator
+gameInfoLbl.TextColor3 = Theme.textDim; gameInfoLbl.Font = Enum.Font.Gotham; gameInfoLbl.TextSize = 11
+gameInfoLbl.TextXAlignment = Enum.TextXAlignment.Left; gameInfoLbl.Parent = jogosPage
+
+local cardY = 64
+for i, entry in ipairs(Registry) do
+    local card = MakeCard(jogosPage, entry.name, 0, cardY, 560, 110)
+    local tagLbl = Instance.new("TextLabel")
+    tagLbl.Size = UDim2.new(1, -160, 0, 14); tagLbl.Position = UDim2.new(0, 12, 0, 30)
+    tagLbl.BackgroundTransparency = 1; tagLbl.Text = entry.tag
+    tagLbl.TextColor3 = Theme.textMute; tagLbl.Font = Enum.Font.Gotham; tagLbl.TextSize = 10
+    tagLbl.TextXAlignment = Enum.TextXAlignment.Left; tagLbl.Parent = card
+
+    local statusLbl = Instance.new("TextLabel")
+    statusLbl.Size = UDim2.new(0, 130, 0, 16); statusLbl.Position = UDim2.new(1, -142, 0, 8)
+    statusLbl.BackgroundTransparency = 1; statusLbl.Text = "○ OFF"
+    statusLbl.TextColor3 = Theme.textMute; statusLbl.Font = Enum.Font.GothamBold; statusLbl.TextSize = 10
+    statusLbl.TextXAlignment = Enum.TextXAlignment.Right; statusLbl.Parent = card
+
+    local loadBtn = Instance.new("TextButton")
+    loadBtn.Size = UDim2.new(0, 120, 0, 28); loadBtn.Position = UDim2.new(0, 12, 0, 56)
+    loadBtn.BackgroundColor3 = Theme.green; loadBtn.Text = "Carregar"
+    loadBtn.TextColor3 = Color3.fromRGB(255, 255, 255); loadBtn.Font = Enum.Font.GothamBold; loadBtn.TextSize = 11
+    loadBtn.AutoButtonColor = false; loadBtn.Parent = card
+    Instance.new("UICorner", loadBtn).CornerRadius = UDim.new(0, 6)
+
+    local unloadBtn = Instance.new("TextButton")
+    unloadBtn.Size = UDim2.new(0, 120, 0, 28); unloadBtn.Position = UDim2.new(0, 140, 0, 56)
+    unloadBtn.BackgroundColor3 = Theme.accentDim; unloadBtn.Text = "Descarregar"
+    unloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255); unloadBtn.Font = Enum.Font.GothamBold; unloadBtn.TextSize = 11
+    unloadBtn.AutoButtonColor = false; unloadBtn.Parent = card
+    Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 6)
+
+    local openBtn = Instance.new("TextButton")
+    openBtn.Size = UDim2.new(0, 100, 0, 28); openBtn.Position = UDim2.new(0, 268, 0, 56)
+    openBtn.BackgroundColor3 = Theme.grayBtn; openBtn.Text = "Open"
+    openBtn.TextColor3 = Theme.textMute; openBtn.Font = Enum.Font.GothamBold; openBtn.TextSize = 11
+    openBtn.AutoButtonColor = false; openBtn.Parent = card
+    Instance.new("UICorner", openBtn).CornerRadius = UDim.new(0, 6)
+
+    CardUI[entry.name] = { loadBtn = loadBtn, unloadBtn = unloadBtn, openBtn = openBtn, statusLbl = statusLbl }
+
+    loadBtn.MouseButton1Click:Connect(function()
+        if loadedScripts[entry.name] then
+            if _G._ChinonLoaderState.activeEntry == nil then _G._ChinonLoaderState.activeEntry = entry.name end
+            SetHubVisible(false, true)
+            if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
+            if entry.placeId == game.PlaceId and _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+            return
+        end
+        local ok, err = RunScriptFor(entry, false)
+        if ok then
+            _G._ChinonLoaderState.activeEntry = entry.name
+            SetHubVisible(false, true)
+            if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
+            if entry.placeId == game.PlaceId and _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+        else
+            print("[CHINON HUB] Falha ao carregar " .. entry.name .. ": " .. tostring(err))
         end
     end)
-    pill.FocusLost:Connect(function() applyValue(pill.Text) end)
-end
 
-local function AddCycleButton(parent, text, y, options, current, onChange)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(0.55, 0, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y)
-    lbl.BackgroundTransparency = 1; lbl.Text = text
-    lbl.TextColor3 = Color3.fromRGB(232, 232, 238); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12
-    lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = parent
-    local idx = 1
-    for i, opt in ipairs(options) do if opt == current then idx = i; break end end
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 96, 0, 24); btn.Position = UDim2.new(1, -106, 0, y - 2)
-    btn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); btn.Text = options[idx]
-    btn.TextColor3 = Color3.fromRGB(235, 235, 240); btn.Font = Enum.Font.GothamBold; btn.TextSize = 10
-    btn.AutoButtonColor = false; btn.Parent = parent
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-    btn.MouseButton1Click:Connect(function()
-        idx = idx + 1; if idx > #options then idx = 1 end
-        btn.Text = options[idx]
-        if onChange then onChange(options[idx]) end
+    unloadBtn.MouseButton1Click:Connect(function()
+        KillEntry(entry, false)
+        if _G._ChinonLoaderState.activeEntry == nil then SetHubVisible(true, false) end
     end)
+
+    openBtn.MouseButton1Click:Connect(function()
+        if not loadedScripts[entry.name] then print("[CHINON HUB] Open: script nao carregado (" .. entry.name .. ")"); return end
+        _G._ChinonLoaderState.activeEntry = entry.name
+        SetHubVisible(false, true)
+        if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
+        if entry.placeId == game.PlaceId and _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+    end)
+
+    cardY = cardY + 122
 end
 
--- AIMBOT PAGE
-local aimPage = Pages["AIMBOT"]
-local cA1 = MakeCard(aimPage, "AIMBOT", 0, 0, 288, 320)
-AddRowSwitch(cA1, "Ativar Aimbot", "Liga ou desliga", 32, Config.AimbotEnabled, function(v) Config.AimbotEnabled = v end)
-AddCycleButton(cA1, "Osso do Aimbot", 68, { "Head", "UpperTorso", "Torso", "HumanoidRootPart" }, Config.AimbotHitPart, function(v) Config.AimbotHitPart = v end)
-AddRowSlider(cA1, "Suavizacao Aimbot", 102, 0, 10, Config.AimbotSmooth, 3, function(v) Config.AimbotSmooth = v end, true)
-AddRowSwitch(cA1, "Controle de Recoil", "Compensa subida", 144, Config.AimbotRecoilControl, function(v) Config.AimbotRecoilControl = v end)
-AddRowSwitch(cA1, "Visivel Apenas", "Raycast", 184, Config.AimbotVisibleOnly, function(v) Config.AimbotVisibleOnly = v end)
-AddRowSwitch(cA1, "Ignorar Morto", "", 220, Config.AimbotIgnoreDead, function(v) Config.AimbotIgnoreDead = v end)
-AddRowSwitch(cA1, "Excluir Amigo", "", 254, Config.AimbotExcludeFriends, function(v) Config.AimbotExcludeFriends = v end)
-AddRowSwitch(cA1, "Alvo Player", "", 288, Config.AimbotPlayers, function(v) Config.AimbotPlayers = v end)
-
-local cA2 = MakeCard(aimPage, "MIRA AIMBOT", 300, 0, 288, 320)
-local kbLbl = Instance.new("TextLabel")
-kbLbl.Size = UDim2.new(0.55, 0, 0, 16); kbLbl.Position = UDim2.new(0, 12, 0, 32)
-kbLbl.BackgroundTransparency = 1; kbLbl.Text = "Tecla Mira Aimbot"
-kbLbl.TextColor3 = Color3.fromRGB(232, 232, 238); kbLbl.Font = Enum.Font.GothamBold; kbLbl.TextSize = 12
-kbLbl.TextXAlignment = Enum.TextXAlignment.Left; kbLbl.Parent = cA2
-local kbBtn = Instance.new("TextButton")
-kbBtn.Size = UDim2.new(0, 96, 0, 24); kbBtn.Position = UDim2.new(1, -106, 0, 30)
-kbBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34); kbBtn.Text = Config.AimbotKey
-kbBtn.TextColor3 = Color3.fromRGB(235, 235, 240); kbBtn.Font = Enum.Font.GothamBold; kbBtn.TextSize = 10
-kbBtn.AutoButtonColor = false; kbBtn.Parent = cA2
-Instance.new("UICorner", kbBtn).CornerRadius = UDim.new(0, 5)
-AddRowSwitch(cA2, "Mostrar FOV", "Circulo de alcance", 68, Config.ShowFOV, function(v) Config.ShowFOV = v end)
-AddRowSlider(cA2, "Raio FOV", 104, 20, 400, Config.AimbotFOV, 0, function(v) Config.AimbotFOV = v end)
-AddRowSlider(cA2, "Distancia Max", 144, 50, 1200, Config.AimbotMaxDist, 0, function(v) Config.AimbotMaxDist = v end)
-AddRowSwitch(cA2, "Alvo Animal", "", 186, Config.AimbotAnimals, function(v) Config.AimbotAnimals = v end)
-AddRowSwitch(cA2, "Alvo NPC / IA", "", 220, Config.AimbotNPC, function(v) Config.AimbotNPC = v end)
-
--- ESP PAGE
-local espPage = Pages["ESP"]
-local espTitle = Instance.new("TextLabel")
-espTitle.Size = UDim2.new(1, -24, 0, 28); espTitle.Position = UDim2.new(0, 12, 0, 4)
-espTitle.BackgroundTransparency = 1; espTitle.Text = "ESP / VISUAL"
-espTitle.TextColor3 = Color3.fromRGB(245, 85, 95); espTitle.Font = Enum.Font.GothamBlack; espTitle.TextSize = 20
-espTitle.TextXAlignment = Enum.TextXAlignment.Left; espTitle.Parent = espPage
-
-local subPlayer = Instance.new("TextLabel")
-subPlayer.Size = UDim2.new(1, -24, 0, 18); subPlayer.Position = UDim2.new(0, 12, 0, 36)
-subPlayer.BackgroundTransparency = 1; subPlayer.Text = "— JOGADOR"
-subPlayer.TextColor3 = Color3.fromRGB(200, 200, 210); subPlayer.Font = Enum.Font.GothamBold; subPlayer.TextSize = 13
-subPlayer.TextXAlignment = Enum.TextXAlignment.Left; subPlayer.Parent = espPage
-
-local cV1 = MakeCard(espPage, "Player ESP", 0, 58, 288, 176)
-AddRowSwitch(cV1, "ESP Player", "Cor por time", 28, Config.ESP_Players, function(v) Config.ESP_Players = v end)
-AddRowSwitch(cV1, "Box", "Retangulo", 58, Config.ESP_Box, function(v) Config.ESP_Box = v end)
-AddRowSwitch(cV1, "Box Fill", "Preenchimento", 88, Config.ESP_BoxFill, function(v) Config.ESP_BoxFill = v end)
-AddRowSwitch(cV1, "Head Circle", "Circulo cabeca", 118, Config.ESP_HeadCircle, function(v) Config.ESP_HeadCircle = v end)
-AddRowSwitch(cV1, "Head Point", "Ponto cabeca", 148, Config.ESP_HeadPoint, function(v) Config.ESP_HeadPoint = v end)
-
-local cV2 = MakeCard(espPage, "Player Info", 300, 58, 288, 176)
-AddRowSwitch(cV2, "Mostrar Vida", "", 28, Config.ESP_Health, function(v) Config.ESP_Health = v end)
-AddRowSwitch(cV2, "Mostrar Distancia", "", 58, Config.ESP_Distance, function(v) Config.ESP_Distance = v end)
-AddRowSwitch(cV2, "Chams (Highlight)", "", 88, Config.ESP_Chams, function(v) Config.ESP_Chams = v; if not v then for o,_ in pairs(highlights) do RemoveHighlight(o) end end end)
-AddRowSwitch(cV2, "Fullbright", "", 118, Config.Fullbright, function(v) Config.Fullbright = v; ApplyLighting(true) end)
-AddRowSwitch(cV2, "No Fog", "", 148, Config.NoFog, function(v) Config.NoFog = v; ApplyLighting(true) end)
-
-local subNPC = Instance.new("TextLabel")
-subNPC.Size = UDim2.new(1, -24, 0, 18); subNPC.Position = UDim2.new(0, 12, 0, 244)
-subNPC.BackgroundTransparency = 1; subNPC.Text = "— NPC / IA"
-subNPC.TextColor3 = Color3.fromRGB(200, 200, 210); subNPC.Font = Enum.Font.GothamBold; subNPC.TextSize = 13
-subNPC.TextXAlignment = Enum.TextXAlignment.Left; subNPC.Parent = espPage
-
-local cV3 = MakeCard(espPage, "NPC ESP", 0, 266, 288, 118)
-AddRowSwitch(cV3, "ESP NPC", "Lojistas / passivos", 28, Config.ESP_NPC, function(v) Config.ESP_NPC = v end)
-AddRowSwitch(cV3, "ESP NPC IA", "Inimigos que atiram", 60, Config.ESP_NPCAI, function(v) Config.ESP_NPCAI = v end)
-AddRowSlider(cV3, "Dist. Max NPC", 92, 100, 1500, Config.MaxNPCDist, 0, function(v) Config.MaxNPCDist = v end)
-
-local cV4 = MakeCard(espPage, "Player Dist", 300, 266, 288, 118)
-AddRowSlider(cV4, "Dist. Max Player", 28, 100, 2000, Config.MaxPlayerDist, 0, function(v) Config.MaxPlayerDist = v end)
-
-local subAnimal = Instance.new("TextLabel")
-subAnimal.Size = UDim2.new(1, -24, 0, 18); subAnimal.Position = UDim2.new(0, 12, 0, 392)
-subAnimal.BackgroundTransparency = 1; subAnimal.Text = "— ANIMAL / CAVALO"
-subAnimal.TextColor3 = Color3.fromRGB(200, 200, 210); subAnimal.Font = Enum.Font.GothamBold; subAnimal.TextSize = 13
-subAnimal.TextXAlignment = Enum.TextXAlignment.Left; subAnimal.Parent = espPage
-
-local cV5 = MakeCard(espPage, "Animal ESP", 0, 414, 288, 148)
-AddRowSwitch(cV5, "ESP Animal", "Geral", 28, Config.ESP_Animals, function(v) Config.ESP_Animals = v end)
-AddRowSwitch(cV5, "Animal Lendario", "★ Destaque", 58, Config.ESP_Legendary, function(v) Config.ESP_Legendary = v end)
-AddRowSwitch(cV5, "Cavalo", "🐎", 88, Config.ESP_Horse, function(v) Config.ESP_Horse = v end)
-AddRowSwitch(cV5, "Animal Normal", "", 118, Config.ESP_NormalAnimal, function(v) Config.ESP_NormalAnimal = v end)
-
-local cV6 = MakeCard(espPage, "Animal Dist", 300, 414, 288, 148)
-AddRowSlider(cV6, "Dist. Max Animal", 28, 200, 3000, Config.MaxAnimalDist, 0, function(v) Config.MaxAnimalDist = v end)
-
--- MUNDO PAGE
-local worldPage = Pages["MUNDO"]
-local worldTitle = Instance.new("TextLabel")
-worldTitle.Size = UDim2.new(1, -24, 0, 28); worldTitle.Position = UDim2.new(0, 12, 0, 4)
-worldTitle.BackgroundTransparency = 1; worldTitle.Text = "MUNDO / ITENS"
-worldTitle.TextColor3 = Color3.fromRGB(245, 85, 95); worldTitle.Font = Enum.Font.GothamBlack; worldTitle.TextSize = 20
-worldTitle.TextXAlignment = Enum.TextXAlignment.Left; worldTitle.Parent = worldPage
-
-local cW1 = MakeCard(worldPage, "MINERIO / ITENS", 0, 40, 288, 260)
-AddRowSwitch(cW1, "ESP Minerio", "Veios", 28, Config.ESP_Ores, function(v) Config.ESP_Ores = v end)
-AddRowSlider(cW1, "Dist. Max Minerio", 60, 100, 2000, Config.MaxOreDist, 0, function(v) Config.MaxOreDist = v end)
-AddRowSwitch(cW1, "ESP Dinheiro", "Bolsa / cash", 100, Config.ESP_Money, function(v) Config.ESP_Money = v end)
-AddRowSlider(cW1, "Dist. Max Dinheiro", 132, 100, 1500, Config.MaxMoneyDist, 0, function(v) Config.MaxMoneyDist = v end)
-AddRowSwitch(cW1, "ESP Item Chao", "Melancia / loot", 172, Config.ESP_Loot, function(v) Config.ESP_Loot = v end)
-AddRowSlider(cW1, "Dist. Max Item", 204, 100, 1500, Config.MaxLootDist, 0, function(v) Config.MaxLootDist = v end)
-
-local cW2 = MakeCard(worldPage, "THUNDERSTRUCK / RADAR", 300, 40, 288, 260)
-AddRowSwitch(cW2, "Thunderstruck", "⚡ Evento raro", 28, Config.ESP_Thunder, function(v) Config.ESP_Thunder = v end)
-AddRowSwitch(cW2, "Radar Ativo", "", 60, Config.RadarEnabled, function(v) Config.RadarEnabled = v end)
-AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v) Config.RadarSize = v end)
-AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
-AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
-
--- COR PAGE
-local colorPage = Pages["COR"]
-local colorTitle = Instance.new("TextLabel")
-colorTitle.Size = UDim2.new(1, -24, 0, 28); colorTitle.Position = UDim2.new(0, 12, 0, 4)
-colorTitle.BackgroundTransparency = 1; colorTitle.Text = "CORES RGB"
-colorTitle.TextColor3 = Color3.fromRGB(245, 85, 95); colorTitle.Font = Enum.Font.GothamBlack; colorTitle.TextSize = 20
-colorTitle.TextXAlignment = Enum.TextXAlignment.Left; colorTitle.Parent = colorPage
-
-local colorKeys = {
-    { key = "Outlaw", label = "Bandido" }, { key = "Officer", label = "Oficial" },
-    { key = "Citizen", label = "Cidadao" }, { key = "Doctor", label = "Doutor" },
-    { key = "Hitman", label = "Hitman" }, { key = "PlayerDefault", label = "Player Padrao" },
-    { key = "Legendary", label = "Lendario" }, { key = "Thunder", label = "Thunder" },
-    { key = "NormalAnimal", label = "Animal Normal" }, { key = "Horse", label = "Cavalo" },
-    { key = "NPC", label = "NPC" }, { key = "NPCAI", label = "NPC IA" },
-    { key = "Ore", label = "Minerio" }, { key = "Loot", label = "Loot" },
-    { key = "Money", label = "Dinheiro" }, { key = "ChamsFill", label = "Chams" },
-    { key = "Box", label = "Box" }, { key = "BoxFill", label = "Box Fill" },
-    { key = "Head", label = "Head" }, { key = "FOV", label = "FOV" },
-    { key = "Radar", label = "Radar" }, { key = "RadarUser", label = "Radar User" },
-}
-
-local selectedColorIdx = 1
-local rgbPreview
-local rgbSliders = {}
-
-local function refreshRGBControls()
-    local entry = colorKeys[selectedColorIdx]
-    if not entry then return end
-    local col = Config.Colors[entry.key] or { R = 255, G = 255, B = 255 }
-    if rgbPreview then rgbPreview.BackgroundColor3 = Color3.fromRGB(col.R, col.G, col.B) end
-    for ch, val in pairs({ R = col.R, G = col.G, B = col.B }) do
-        local s = rgbSliders[ch]
-        if s then
-            local ratio = math.clamp(val / 255, 0, 1)
-            s.fill.Size = UDim2.new(ratio, 0, 1, 0)
-            s.knob.Position = UDim2.new(ratio, -5, 0.5, -5)
-            s.pill.Text = tostring(val)
+local function updateAllCards()
+    for name, ui in pairs(CardUI) do
+        local isLoaded = loadedScripts[name] ~= nil
+        if isLoaded then
+            ui.loadBtn.Text = "Carregado"
+            ui.loadBtn.BackgroundColor3 = Theme.greenDark
+            ui.openBtn.BackgroundColor3 = Theme.blue
+            ui.openBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            ui.statusLbl.Text = "● CARREGADO"
+            ui.statusLbl.TextColor3 = Theme.green
+        else
+            ui.loadBtn.Text = "Carregar"
+            ui.loadBtn.BackgroundColor3 = Theme.green
+            ui.openBtn.BackgroundColor3 = Theme.grayBtn
+            ui.openBtn.TextColor3 = Theme.textMute
+            ui.statusLbl.Text = "○ OFF"
+            ui.statusLbl.TextColor3 = Theme.textMute
         end
     end
 end
+updateAllCards()
 
-local cCol1 = MakeCard(colorPage, "SELECIONAR CATEGORIA", 0, 40, 288, 360)
-local catList = Instance.new("ScrollingFrame")
-catList.Size = UDim2.new(1, -20, 1, -36); catList.Position = UDim2.new(0, 10, 0, 30)
-catList.BackgroundTransparency = 1; catList.BorderSizePixel = 0; catList.ScrollBarThickness = 3
-catList.CanvasSize = UDim2.new(0, 0, 0, 0); catList.AutomaticCanvasSize = Enum.AutomaticSize.Y; catList.Parent = cCol1
-Instance.new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = catList })
+-- SPY PAGE
+local spyPage = Pages["SPY"]
+local spyTitle = Instance.new("TextLabel")
+spyTitle.Size = UDim2.new(1, -24, 0, 28); spyTitle.Position = UDim2.new(0, 12, 0, 4)
+spyTitle.BackgroundTransparency = 1; spyTitle.Text = "SPY READER"
+spyTitle.TextColor3 = Color3.fromRGB(245, 85, 95); spyTitle.Font = Enum.Font.GothamBlack; spyTitle.TextSize = 20
+spyTitle.TextXAlignment = Enum.TextXAlignment.Left; spyTitle.Parent = spyPage
 
-for i, entry in ipairs(colorKeys) do
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -4, 0, 26); b.BackgroundColor3 = Color3.fromRGB(25, 25, 31)
-    b.Text = entry.label; b.TextColor3 = Color3.fromRGB(225, 225, 235); b.Font = Enum.Font.GothamBold
-    b.TextSize = 11; b.AutoButtonColor = false; b.LayoutOrder = i; b.Parent = catList
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-    b.MouseButton1Click:Connect(function() selectedColorIdx = i; refreshRGBControls() end)
-end
+local spyToggle = Instance.new("TextButton")
+spyToggle.Size = UDim2.new(0, 160, 0, 30); spyToggle.Position = UDim2.new(0, 12, 0, 40)
+spyToggle.BackgroundColor3 = Theme.panel2; spyToggle.Text = "Spy interno: OFF"
+spyToggle.TextColor3 = Theme.text; spyToggle.Font = Enum.Font.GothamBold; spyToggle.TextSize = 11
+spyToggle.AutoButtonColor = false; spyToggle.Parent = spyPage
+Instance.new("UICorner", spyToggle).CornerRadius = UDim.new(0, 6)
+spyToggle.MouseButton1Click:Connect(function()
+    if not internalSpyHook then StartInternalSpy() end
+    internalSpyOn = not internalSpyOn
+    spyToggle.Text = "Spy interno: " .. (internalSpyOn and "ON" or "OFF")
+end)
 
-local cCol2 = MakeCard(colorPage, "AJUSTAR RGB", 300, 40, 288, 360)
-rgbPreview = Instance.new("Frame")
-rgbPreview.Size = UDim2.new(1, -24, 0, 36); rgbPreview.Position = UDim2.new(0, 12, 0, 30)
-rgbPreview.BackgroundColor3 = Color3.fromRGB(255, 255, 255); rgbPreview.BorderSizePixel = 0; rgbPreview.Parent = cCol2
-Instance.new("UICorner", rgbPreview).CornerRadius = UDim.new(0, 6)
+local spyExport = Instance.new("TextButton")
+spyExport.Size = UDim2.new(0, 120, 0, 30); spyExport.Position = UDim2.new(0, 180, 0, 40)
+spyExport.BackgroundColor3 = Theme.blue; spyExport.Text = "Exportar"
+spyExport.TextColor3 = Color3.fromRGB(255, 255, 255); spyExport.Font = Enum.Font.GothamBold; spyExport.TextSize = 11
+spyExport.AutoButtonColor = false; spyExport.Parent = spyPage
+Instance.new("UICorner", spyExport).CornerRadius = UDim.new(0, 6)
 
-local function makeRGBSlider(ch, y)
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(0, 20, 0, 16); lbl.Position = UDim2.new(0, 12, 0, y + 2)
-    lbl.BackgroundTransparency = 1; lbl.Text = ch
-    lbl.TextColor3 = Color3.fromRGB(235, 235, 240); lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 12; lbl.Parent = cCol2
-    local bar = Instance.new("Frame")
-    bar.Size = UDim2.new(1, -96, 0, 8); bar.Position = UDim2.new(0, 36, 0, y + 6)
-    bar.BackgroundColor3 = Color3.fromRGB(38, 38, 46); bar.BorderSizePixel = 0; bar.Active = true; bar.Parent = cCol2
-    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-    local fill = Instance.new("Frame")
-    fill.Size = UDim2.new(0.5, 0, 1, 0); fill.BackgroundColor3 = Color3.fromRGB(235, 55, 65)
-    fill.BorderSizePixel = 0; fill.Parent = bar
-    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-    local knob = Instance.new("Frame")
-    knob.Size = UDim2.new(0, 10, 0, 10); knob.Position = UDim2.new(0.5, -5, 0.5, -5)
-    knob.BackgroundColor3 = Color3.fromRGB(250, 250, 255); knob.BorderSizePixel = 0; knob.Parent = bar
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-    local pill = Instance.new("TextBox")
-    pill.Size = UDim2.new(0, 42, 0, 20); pill.Position = UDim2.new(1, -48, 0, y)
-    pill.BackgroundColor3 = Color3.fromRGB(34, 20, 22); pill.BorderSizePixel = 0
-    pill.Text = "255"; pill.TextColor3 = Color3.fromRGB(245, 95, 105)
-    pill.Font = Enum.Font.GothamBold; pill.TextSize = 10; pill.Parent = cCol2
-    Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 5)
-    local function apply(val)
-        val = math.clamp(math.floor(tonumber(val) or 0), 0, 255)
-        local entry = colorKeys[selectedColorIdx]
-        Config.Colors[entry.key][ch] = val
-        fill.Size = UDim2.new(val / 255, 0, 1, 0)
-        knob.Position = UDim2.new(val / 255, -5, 0.5, -5)
-        pill.Text = tostring(val)
-        local col = Config.Colors[entry.key]
-        rgbPreview.BackgroundColor3 = Color3.fromRGB(col.R, col.G, col.B)
+local spyClear = Instance.new("TextButton")
+spyClear.Size = UDim2.new(0, 100, 0, 30); spyClear.Position = UDim2.new(0, 310, 0, 40)
+spyClear.BackgroundColor3 = Color3.fromRGB(190, 45, 50); spyClear.Text = "Limpar"
+spyClear.TextColor3 = Color3.fromRGB(255, 255, 255); spyClear.Font = Enum.Font.GothamBold; spyClear.TextSize = 11
+spyClear.AutoButtonColor = false; spyClear.Parent = spyPage
+Instance.new("UICorner", spyClear).CornerRadius = UDim.new(0, 6)
+
+local function ExportSpyLogs()
+    local out = {}
+    table.insert(out, "=== CHINON SPY EXPORT ===")
+    table.insert(out, "PlaceId: " .. tostring(game.PlaceId))
+    table.insert(out, "Jogo: " .. GameInfo.name)
+    table.insert(out, "Data: " .. os.date("%Y-%m-%d %H:%M:%S"))
+    table.insert(out, "Total: " .. tostring(#SpyLogs))
+    table.insert(out, "")
+    for i, info in ipairs(SpyLogs) do
+        table.insert(out, string.format("[%d] %s | %s | %s", i, tostring(info.remoteName or "?"), tostring(info.direction), tostring(info.path or "?")))
+        if info.argsStr then table.insert(out, "    args: " .. tostring(info.argsStr)) end
+        if info.summary and #info.summary > 0 then table.insert(out, "    summary: " .. table.concat(info.summary, " ; ")) end
     end
-    bar.InputBegan:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            activeSlider = {
-                update = function(m)
-                    local rel = math.clamp((m.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
-                    apply(rel * 255)
-                end
-            }
-        end
-    end)
-    pill.FocusLost:Connect(function() apply(pill.Text) end)
-    rgbSliders[ch] = { fill = fill, knob = knob, pill = pill }
+    return table.concat(out, "\n")
 end
-makeRGBSlider("R", 80); makeRGBSlider("G", 118); makeRGBSlider("B", 156)
+
+spyExport.MouseButton1Click:Connect(function()
+    local txt = ExportSpyLogs()
+    if type(setclipboard) == "function" then pcall(setclipboard, txt) end
+    if type(writefile) == "function" then pcall(writefile, "ChinonSpy_" .. tostring(game.PlaceId) .. ".txt", txt) end
+    print("[CHINON HUB] Spy exportado (" .. tostring(#SpyLogs) .. " logs).")
+end)
+
+spyClear.MouseButton1Click:Connect(function()
+    SpyLogs = {}
+    if refreshSpyUI then refreshSpyUI() end
+end)
+
+local spyList = Instance.new("ScrollingFrame")
+spyList.Size = UDim2.new(1, -24, 0, 360); spyList.Position = UDim2.new(0, 12, 0, 80)
+spyList.BackgroundTransparency = 1; spyList.BorderSizePixel = 0; spyList.ScrollBarThickness = 3
+spyList.CanvasSize = UDim2.new(0, 0, 0, 0); spyList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+spyList.Parent = spyPage
+local spyLayout = Instance.new("UIListLayout")
+spyLayout.Padding = UDim.new(0, 4)
+spyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+spyLayout.Parent = spyList
+
+function refreshSpyUI()
+    for _, c in ipairs(spyList:GetChildren()) do if c:IsA("Frame") then c:Destroy() end end
+    for i, info in ipairs(SpyLogs) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, -4, 0, 44); row.BackgroundColor3 = Theme.panel2
+        row.BorderSizePixel = 0; row.LayoutOrder = i; row.Parent = spyList
+        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+        local l1 = Instance.new("TextLabel")
+        l1.Size = UDim2.new(1, -12, 0, 16); l1.Position = UDim2.new(0, 6, 0, 4)
+        l1.BackgroundTransparency = 1; l1.Text = tostring(info.remoteName or "?") .. " · " .. tostring(info.direction)
+        l1.TextColor3 = Theme.text; l1.Font = Enum.Font.GothamBold; l1.TextSize = 11
+        l1.TextXAlignment = Enum.TextXAlignment.Left; l1.Parent = row
+        local l2 = Instance.new("TextLabel")
+        l2.Size = UDim2.new(1, -12, 0, 16); l2.Position = UDim2.new(0, 6, 0, 22)
+        l2.BackgroundTransparency = 1; l2.Text = info.argsStr and info.argsStr:sub(1, 90) or "(sem args)"
+        l2.TextColor3 = Theme.textMute; l2.Font = Enum.Font.Gotham; l2.TextSize = 9
+        l2.TextXAlignment = Enum.TextXAlignment.Left; l2.Parent = row
+    end
+end
 
 -- CONFIG PAGE
 local cfgPage = Pages["CONFIG"]
-local cCfg = MakeCard(cfgPage, "CONFIGURACAO", 0, 0, 288, 260)
+local cfgTitle = Instance.new("TextLabel")
+cfgTitle.Size = UDim2.new(1, -24, 0, 28); cfgTitle.Position = UDim2.new(0, 12, 0, 4)
+cfgTitle.BackgroundTransparency = 1; cfgTitle.Text = "CONFIG"
+cfgTitle.TextColor3 = Color3.fromRGB(245, 85, 95); cfgTitle.Font = Enum.Font.GothamBlack; cfgTitle.TextSize = 20
+cfgTitle.TextXAlignment = Enum.TextXAlignment.Left; cfgTitle.Parent = cfgPage
 
-local function MakeActionBtn(parent, text, y, color, fn)
-    local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -24, 0, 32); b.Position = UDim2.new(0, 12, 0, y)
-    b.BackgroundColor3 = color; b.Text = text
-    b.TextColor3 = Color3.fromRGB(255, 255, 255); b.Font = Enum.Font.GothamBold; b.TextSize = 11
-    b.AutoButtonColor = false; b.Parent = parent
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
-    b.MouseButton1Click:Connect(fn)
-    return b
-end
+local cInfo = MakeCard(cfgPage, "INFORMACOES", 0, 40, 560, 160)
+local infoLbl = Instance.new("TextLabel")
+infoLbl.Size = UDim2.new(1, -24, 1, -44); infoLbl.Position = UDim2.new(0, 12, 0, 34)
+infoLbl.BackgroundTransparency = 1
+infoLbl.Text = "Executor: " .. EXEC_NAME
+    .. "\nJogo: " .. GameInfo.name .. " (" .. tostring(GameInfo.placeId) .. ")"
+    .. "\nKeybind Hub: F1  ·  TWW <-> Hub: RightControl"
+    .. "\nToggle flutuante: botao 'C' no canto"
+    .. "\nCapacidades: loadstring=" .. tostring(Cap.loadstring) .. " writefile=" .. tostring(Cap.writefile)
+infoLbl.TextColor3 = Theme.textDim; infoLbl.Font = Enum.Font.Gotham; infoLbl.TextSize = 11
+infoLbl.TextXAlignment = Enum.TextXAlignment.Left; infoLbl.TextYAlignment = Enum.TextYAlignment.Top; infoLbl.Parent = cInfo
 
-MakeActionBtn(cCfg, "Salvar Config (JSON)", 34, Color3.fromRGB(45, 180, 100), function()
-    local ok, enc = pcall(HttpSvc.JSONEncode, HttpSvc, Config)
-    if ok and type(writefile) == "function" then pcall(writefile, "ChinonHub_TWW_config.json", enc); print("[CHINON HUB] Config salvo.") end
+local cKill = MakeCard(cfgPage, "ACOES", 0, 210, 560, 100)
+local killBtn = Instance.new("TextButton")
+killBtn.Size = UDim2.new(0, 160, 0, 32); killBtn.Position = UDim2.new(0, 12, 0, 36)
+killBtn.BackgroundColor3 = Color3.fromRGB(190, 45, 50); killBtn.Text = "KILL HUB"
+killBtn.TextColor3 = Color3.fromRGB(255, 255, 255); killBtn.Font = Enum.Font.GothamBold; killBtn.TextSize = 11
+killBtn.AutoButtonColor = false; killBtn.Parent = cKill
+Instance.new("UICorner", killBtn).CornerRadius = UDim.new(0, 7)
+killBtn.MouseButton1Click:Connect(function()
+    for name, _ in pairs(loadedScripts) do
+        local e = FindEntryByName(name)
+        if e then KillEntry(e, true) end
+    end
+    if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then pcall(_G._ChinonKill[game.PlaceId]) end
+    if internalSpyHook then
+        internalSpyOn = false
+        pcall(function() hookmetamethod(game, "__namecall", internalSpyHook) end)
+        internalSpyHook = nil
+    end
+    pcall(function() Gui:Destroy() end)
+    _G._ChinonHub_SetVisible = nil
+    _G._ChinonHub_SwitchToHub = nil
+    _G._ChinonHub_OpenMenu = nil
+    _G._ChinonHub_Toggle = nil
+    print("[CHINON HUB] Hub encerrado por completo.")
 end)
 
-MakeActionBtn(cCfg, "Carregar Config (JSON)", 72, Color3.fromRGB(50, 115, 185), function()
-    if type(readfile) == "function" and type(isfile) == "function" and isfile("ChinonHub_TWW_config.json") then
-        local ok, raw = pcall(readfile, "ChinonHub_TWW_config.json")
-        if ok and type(raw) == "string" then
-            local ok2, dec = pcall(HttpSvc.JSONDecode, HttpSvc, raw)
-            if ok2 and type(dec) == "table" then
-                for k, v in pairs(dec) do if k ~= "Friends" and k ~= "Colors" then Config[k] = v end end
-                if type(dec.Colors) == "table" then
-                    for ck, cv in pairs(dec.Colors) do if type(cv) == "table" then Config.Colors[ck] = cv end end
-                end
-                if type(dec.Friends) == "table" then Config.Friends = dec.Friends end
-                ApplyLighting(true); refreshRGBControls()
-                print("[CHINON HUB] Config carregado.")
-            end
+local cBack = MakeCard(cfgPage, "VOLTAR AO LOADER (KILL SCRIPT)", 0, 320, 560, 100)
+local backBtn = Instance.new("TextButton")
+backBtn.Size = UDim2.new(0, 220, 0, 32); backBtn.Position = UDim2.new(0, 12, 0, 36)
+backBtn.BackgroundColor3 = Theme.blue; backBtn.Text = "HUB (Kill Script)"
+backBtn.TextColor3 = Color3.fromRGB(255, 255, 255); backBtn.Font = Enum.Font.GothamBold; backBtn.TextSize = 11
+backBtn.AutoButtonColor = false; backBtn.Parent = cBack
+Instance.new("UICorner", backBtn).CornerRadius = UDim.new(0, 7)
+backBtn.MouseButton1Click:Connect(function()
+    for name, _ in pairs(loadedScripts) do
+        local e = FindEntryByName(name)
+        if e then KillEntry(e, true) end
+    end
+    if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then pcall(_G._ChinonKill[game.PlaceId]) end
+    _G._ChinonLoaderState.activeEntry = nil
+    SetHubVisible(true, false)
+    updateAllCards()
+    print("[CHINON HUB] Voltou ao loader (script morto, loader aberto).")
+end)
+
+-- FLOATING TOGGLE
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Name = "ChinonToggle"
+ToggleBtn.Size = UDim2.new(0, 40, 0, 40)
+ToggleBtn.Position = UDim2.new(0, 20, 0, 160)
+ToggleBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
+ToggleBtn.Text = "C"
+ToggleBtn.TextColor3 = Theme.accent
+ToggleBtn.Font = Enum.Font.GothamBlack
+ToggleBtn.TextSize = 20
+ToggleBtn.AutoButtonColor = false
+ToggleBtn.Draggable = true
+ToggleBtn.Visible = false
+ToggleBtn.Parent = Gui
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 10)
+local strokeToggle = Instance.new("UIStroke"); strokeToggle.Color = Theme.accent; strokeToggle.Thickness = 1.5; strokeToggle.Parent = ToggleBtn
+
+local hubVisible = true
+
+SetHubVisible = function(v, fromScriptLoad)
+    hubVisible = v
+    Main.Visible = v
+    _G._ChinonLoaderState.loaderVisible = v
+    if v then
+        ToggleBtn.Visible = false
+        if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
+        updateAllCards()
+    else
+        local hasActive = _G._ChinonLoaderState.activeEntry ~= nil
+        if hasActive then
+            if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
         end
-    end
-end)
-
-MakeActionBtn(cCfg, "KILL SCRIPT", 110, Color3.fromRGB(190, 45, 50), function()
-    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] then _G._ChinonKill[PLACE_ID]() end
-end)
-
-local cLang = MakeCard(cfgPage, "IDIOMA / RADAR", 300, 0, 288, 260)
-AddCycleButton(cLang, "Idioma", 32, { "pt", "en", "es" }, Config.Language, function(v) Config.Language = v end)
-
-local cF = MakeCard(cfgPage, "AMIGOS / ALLY", 300, 270, 288, 180)
-local friendBox = Instance.new("TextBox")
-friendBox.Size = UDim2.new(1, -24, 0, 26); friendBox.Position = UDim2.new(0, 12, 0, 34)
-friendBox.BackgroundColor3 = Color3.fromRGB(28, 28, 34); friendBox.PlaceholderText = "Nome ou UserId"
-friendBox.Text = ""; friendBox.TextColor3 = Color3.fromRGB(235, 235, 240)
-friendBox.Font = Enum.Font.Gotham; friendBox.TextSize = 11; friendBox.Parent = cF
-Instance.new("UICorner", friendBox).CornerRadius = UDim.new(0, 6)
-
-local friendAdd = Instance.new("TextButton")
-friendAdd.Size = UDim2.new(0, 84, 0, 26); friendAdd.Position = UDim2.new(1, -96, 0, 34)
-friendAdd.BackgroundColor3 = Color3.fromRGB(230, 50, 60); friendAdd.Text = "Adicionar"
-friendAdd.TextColor3 = Color3.fromRGB(255, 255, 255); friendAdd.Font = Enum.Font.GothamBold; friendAdd.TextSize = 10
-friendAdd.AutoButtonColor = false; friendAdd.Parent = cF
-Instance.new("UICorner", friendAdd).CornerRadius = UDim.new(0, 6)
-friendAdd.MouseButton1Click:Connect(function()
-    local txt = friendBox.Text
-    if not txt or #txt == 0 then return end
-    local num = tonumber(txt)
-    if num then Config.Friends[num] = true
-    else local found = Players:FindFirstChild(txt); if found then Config.Friends[found.UserId] = true end end
-    friendBox.Text = ""
-    print("[CHINON HUB] Amigo adicionado: " .. tostring(txt))
-end)
-
-refreshRGBControls()
-SelectTab("AIMBOT")
-
--- ============================================================
--- STANDALONE: visibilidade local (sem hub)
--- ============================================================
-local twwVisible = true
-local function SetTWWVisible(v)
-    twwVisible = v and true or false
-    Main.Visible = twwVisible
-    if twwVisible and type(_G._ChinonHub_SetVisible) == "function" then
-        pcall(_G._ChinonHub_SetVisible, false)
+        ToggleBtn.Visible = (not fromScriptLoad) and (not hasActive)
     end
 end
-_G._ChinonTWW_SetVisible = SetTWWVisible
-_G._ChinonTWW_OpenMenu = function() SetTWWVisible(true) end
 
--- HubBtn só existe se houver hub. Sem hub: esconde o botão.
-if type(_G._ChinonHub_SwitchToHub) == "function" then
-    HubBtn.Visible = true
-    HubBtn.MouseButton1Click:Connect(function()
-        SetTWWVisible(false)
-        pcall(_G._ChinonHub_SwitchToHub)
-    end)
-else
-    HubBtn.Visible = false
+-- === Contratos _G que faltavam — antes o hub não expunha esses nomes ===
+_G._ChinonHub_SetVisible   = SetHubVisible
+_G._ChinonHub_SwitchToHub  = function() SetHubVisible(true, false) end
+_G._ChinonHub_OpenMenu     = function() SetHubVisible(true, false) end
+_G._ChinonHub_Toggle       = function()
+    local newV = not hubVisible
+    local fromScript = (not newV) and (_G._ChinonLoaderState.activeEntry ~= nil)
+    SetHubVisible(newV, fromScript)
 end
 
-MinBtn.MouseButton1Click:Connect(function() SetTWWVisible(false) end)
-CloseBtn.MouseButton1Click:Connect(function()
-    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] then _G._ChinonKill[PLACE_ID]() end
-end)
+ToggleBtn.MouseButton1Click:Connect(function() SetHubVisible(true, false) end)
 
--- Keybind picker
-local listeningKB = false
-kbBtn.MouseButton1Click:Connect(function() listeningKB = true; kbBtn.Text = "..." end)
+local function HideHubManual()
+    local hasActive = _G._ChinonLoaderState.activeEntry ~= nil
+    SetHubVisible(false, hasActive)
+end
+
+MinBtn.MouseButton1Click:Connect(HideHubManual)
+CloseBtn.MouseButton1Click:Connect(HideHubManual)
 
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if listeningKB then
-        if input.UserInputType == Enum.UserInputType.MouseButton2 then
-            Config.AimbotKey = "MouseButton2"; kbBtn.Text = "RBUTTON"; listeningKB = false
-        elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
-            Config.AimbotKey = "MouseButton1"; kbBtn.Text = "LBUTTON"; listeningKB = false
-        elseif input.UserInputType == Enum.UserInputType.Keyboard then
-            Config.AimbotKey = input.KeyCode.Name; kbBtn.Text = string.upper(input.KeyCode.Name); listeningKB = false
-        end
-        return
-    end
-    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.RightControl then
-        if twwVisible then
-            SetTWWVisible(false)
-            if type(_G._ChinonHub_SwitchToHub) == "function" then pcall(_G._ChinonHub_SwitchToHub) end
-        else
-            SetTWWVisible(true)
-        end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.F1 then
+        _G._ChinonHub_Toggle()
     end
 end)
 
--- Loop principal
-local hbConn = RunService.Heartbeat:Connect(function()
-    local ok, err = pcall(function()
-        RenderESP()
-        UpdateRadar()
-        UpdateFOVCircle()
-        if isAimbotKeyDown() then ApplyAimbot() end
-    end)
-    if not ok then warn("[CHINON HUB] loop erro: " .. tostring(err)) end
+task.spawn(function()
+    while Gui.Parent do
+        task.wait(1.0)
+        if refreshSpyUI then pcall(refreshSpyUI) end
+    end
 end)
 
--- Kill
-_G._ChinonKill = _G._ChinonKill or {}
-_G._ChinonKill[PLACE_ID] = function()
-    if hbConn then hbConn:Disconnect(); hbConn = nil end
-    for _, hl in pairs(highlights) do pcall(function() hl:Destroy() end) end
-    highlights = {}
-    for _, d in pairs(drawings) do for _, inst in pairs(d) do pcall(function() inst:Remove() end) end end
-    drawings = {}
-    for _, dot in pairs(radarDots) do pcall(function() dot:Remove() end) end
-    radarDots = {}
-    for _, l in pairs(radarLabels) do pcall(function() l:Remove() end) end
-    radarLabels = {}
-    if radarBg then pcall(function() radarBg:Remove() end); radarBg = nil end
-    if radarBorder then pcall(function() radarBorder:Remove() end); radarBorder = nil end
-    if radarCenter then pcall(function() radarCenter:Remove() end); radarCenter = nil end
-    if fovCircle then pcall(function() fovCircle:Remove() end); fovCircle = nil end
-    pcall(function() Gui:Destroy() end)
-    _G._ChinonTWW_SetVisible = nil
-    _G._ChinonTWW_OpenMenu = nil
-    ApplyLighting(true)
-    print("[CHINON HUB] TWW script killed.")
-end
-
-SetTWWVisible(true)
-print("[CHINON HUB] TWW v9 standalone carregado. RightControl alterna o painel.")
+SelectTab("JOGOS")
+SetHubVisible(true, false)
+print("[CHINON HUB] v10.4 carregado. Regra de ouro ativa: loader pausa o TWW.")
