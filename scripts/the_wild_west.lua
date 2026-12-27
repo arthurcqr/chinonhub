@@ -1,6 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9.4 — overlay + módulos + DIAG de NPC + isCombatNPC por comportamento.
--- Aim bot filtra NPC parado (vendor/safe). Offscreen ESP fix, bones/tracers, entity-colored fill.
+-- CHINON HUB v9.5 — NPC combativo detectado por armas filhas + DisplayName; aimbot em RenderPriority.Last;
+-- combat expandido para attributes/descendants; props explosivos; DIAG com DisplayName e armas.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -40,6 +40,7 @@ local Config = {
     ESP_Ores         = true,
     ESP_Loot         = true,
     ESP_Money        = true,
+    ESP_Props        = true,
     ESP_Chams        = true,
     ESP_Box          = true,
     ESP_BoxFill      = true,
@@ -79,6 +80,7 @@ local Config = {
         Ore          = { R = 255, G = 215, B = 0   },
         Loot         = { R = 56,  G = 189, B = 248 },
         Money        = { R = 34,  G = 197, B = 94  },
+        Prop         = { R = 255, G = 90,  B = 20  },
         ChamsFill    = { R = 230, G = 45,  B = 55  },
         Box          = { R = 255, G = 255, B = 255 },
         BoxFill      = { R = 230, G = 45,  B = 55  },
@@ -94,6 +96,7 @@ local Config = {
     MaxOreDist         = 900,
     MaxLootDist        = 500,
     MaxMoneyDist       = 600,
+    MaxPropDist        = 700,
     LegendaryHPThresh  = 600,
     ThunderParticle    = "Strike2",
 
@@ -105,10 +108,10 @@ local Config = {
     AimbotKey          = "MouseButton2",
     AimbotHitPart      = "Head",
     AimbotSmooth       = 5.0,
-    AimbotFOV          = 120,
+    AimbotFOV          = 300,
     ShowFOV            = true,
     AimbotMaxDist      = 450,
-    AimbotVisibleOnly  = true,
+    AimbotVisibleOnly  = false,
     AimbotIgnoreDead   = true,
     AimbotExcludeFriends = true,
     AimbotRecoilControl = false,
@@ -230,7 +233,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- MÓDULOS EXTRAS
+-- MÓDULOS EXTRAS (combat expandido)
 -- ============================================================
 task.spawn(function()
     while LP.Parent do
@@ -238,6 +241,7 @@ task.spawn(function()
         if Config.InfiniteStamina then
             local char = LP.Character
             if char then
+                pcall(function() char:SetAttribute("Stamina", 100) end)
                 for _, d in ipairs(char:GetDescendants()) do
                     if d:IsA("NumberValue") or d:IsA("IntValue") then
                         local n = string.lower(d.Name)
@@ -269,46 +273,85 @@ task.spawn(function()
     end
 end)
 
+local WEAPON_NAME_HINTS = {
+    "gun", "rifle", "shotgun", "pistol", "revolver", "carbine", "lemat", "lynx",
+    "mule", "winchester", "sawedoff", "peacekeeper", "cattleman", "spencer",
+    "yellowboy", "army", "hammerless", "banjo", "holster", "loadoutitem",
+}
+
+local function looksLikeWeapon(item)
+    local ln = string.lower(item.Name)
+    for _, kw in ipairs(WEAPON_NAME_HINTS) do
+        if ln:find(kw, 1, true) then return true end
+    end
+    return item:IsA("Tool")
+end
+
 task.spawn(function()
     while LP.Parent do
-        task.wait(0.15)
+        task.wait(0.12)
         if Config.InfiniteAmmo or Config.InstantReload or Config.NoRecoil or Config.NoSpread or Config.NoFireRateDelay then
-            local char = LP.Character
-            if char then
-                for _, tool in ipairs(char:GetChildren()) do
-                    if tool:IsA("Tool") then
-                        if Config.InfiniteAmmo then
-                            for _, d in ipairs(tool:GetDescendants()) do
+            local containers = {}
+            if LP.Character then table.insert(containers, LP.Character) end
+            local bp = LP:FindFirstChild("Backpack")
+            if bp then table.insert(containers, bp) end
+            for _, cont in ipairs(containers) do
+                for _, item in ipairs(cont:GetChildren()) do
+                    if item:IsA("Tool") or item:IsA("Model") then
+                        if looksLikeWeapon(item) then
+                            if Config.InfiniteAmmo then
+                                pcall(function()
+                                    item:SetAttribute("Ammo", 9999)
+                                    item:SetAttribute("CurrentAmmo", 9999)
+                                    item:SetAttribute("ReserveAmmo", 9999)
+                                end)
+                            end
+                            if Config.InstantReload then
+                                pcall(function()
+                                    item:SetAttribute("Reloading", false)
+                                    item:SetAttribute("IsReloading", false)
+                                end)
+                            end
+                            if Config.NoRecoil then
+                                pcall(function()
+                                    item:SetAttribute("Recoil", 0)
+                                    item:SetAttribute("RecoilX", 0)
+                                    item:SetAttribute("RecoilY", 0)
+                                    item:SetAttribute("Kick", 0)
+                                end)
+                            end
+                            if Config.NoSpread then
+                                pcall(function()
+                                    item:SetAttribute("Spread", 0)
+                                    item:SetAttribute("Accuracy", 100)
+                                end)
+                            end
+                            if Config.NoFireRateDelay then
+                                pcall(function()
+                                    item:SetAttribute("FireRate", 0)
+                                    item:SetAttribute("FireDelay", 0)
+                                    item:SetAttribute("Cooldown", 0)
+                                end)
+                            end
+                            for _, d in ipairs(item:GetDescendants()) do
                                 if d:IsA("IntValue") or d:IsA("NumberValue") then
                                     local n = string.lower(d.Name)
-                                    if n:find("ammo") or n:find("bullet") or n:find("clip") or n:find("mag") then
+                                    if Config.InfiniteAmmo and (n:find("ammo") or n:find("bullet") or n:find("clip") or n:find("mag") or n:find("reserve")) then
                                         pcall(function() d.Value = 9999 end)
                                     end
-                                end
-                            end
-                        end
-                        if Config.InstantReload then
-                            for _, d in ipairs(tool:GetDescendants()) do
-                                if d:IsA("BoolValue") then
-                                    local n = string.lower(d.Name)
-                                    if n:find("reload") or n:find("loading") then
-                                        pcall(function() d.Value = false end)
-                                    end
-                                end
-                            end
-                        end
-                        if Config.NoRecoil or Config.NoSpread or Config.NoFireRateDelay then
-                            for _, d in ipairs(tool:GetDescendants()) do
-                                if d:IsA("NumberValue") or d:IsA("IntValue") then
-                                    local n = string.lower(d.Name)
                                     if Config.NoRecoil and (n:find("recoil") or n:find("kick")) then
                                         pcall(function() d.Value = 0 end)
                                     end
                                     if Config.NoSpread and (n:find("spread") or n:find("accuracy")) then
                                         pcall(function() d.Value = 0 end)
                                     end
-                                    if Config.NoFireRateDelay and (n:find("firerate") or n:find("fire_rate") or n:find("cooldown")) then
+                                    if Config.NoFireRateDelay and (n:find("firerate") or n:find("fire_rate") or n:find("cooldown") or n:find("delay")) then
                                         pcall(function() d.Value = 0 end)
+                                    end
+                                elseif d:IsA("BoolValue") then
+                                    local n = string.lower(d.Name)
+                                    if Config.InstantReload and (n:find("reload") or n:find("loading")) then
+                                        pcall(function() d.Value = false end)
                                     end
                                 end
                             end
@@ -530,6 +573,7 @@ local NPCCache         = {}
 local OreCache         = {}
 local LootCache        = {}
 local MoneyCache       = {}
+local PropCache        = {}
 local ThunderCache     = {}
 
 local ANIMAL_KEYWORDS = {
@@ -543,7 +587,8 @@ local ANIMAL_KEYWORDS = {
 local NPC_AI_KEYWORDS = {
     "bandit", "outlaw", "enemy", "hostile", "soldier",
     "gunman", "shooter", "ai", "combat", "merc", "boss", "mob",
-    "robber", "criminal", "sharpshooter",
+    "robber", "criminal", "sharpshooter", "general", "lawman",
+    "sheriff", "deputy",
 }
 
 local function isAnimalName(name)
@@ -580,27 +625,49 @@ local function hasVendorPrompt(model)
     return rec(model, 0)
 end
 
+local function hasWeaponChild(model)
+    local function checkChildren(inst)
+        for _, c in ipairs(inst:GetChildren()) do
+            local n = string.lower(c.Name)
+            if n:find("loadoutitem") or n:find("rifle") or n:find("shotgun") or n:find("revolver")
+                or n:find("pistol") or n:find("carbine") or n:find("lemat") or n:find("lynx")
+                or n:find("mule") or n:find("banjo") or n:find("peacekeeper") or n:find("cattleman")
+                or n:find("holster") or n:find("army") or n:find("model3") or n:find("hammerless")
+                or n:find("yellowboy") or n:find("spencer") or n:find("winchester") or n:find("sawedoff") then
+                return true
+            end
+        end
+        return false
+    end
+    if checkChildren(model) then return true end
+    local tmpl = model:FindFirstChild("NPCTemplateHumanV4")
+    if tmpl and checkChildren(tmpl) then return true end
+    return false
+end
+
 local lastNPCPos = {}
-local lastNPCCombat = {}
 
 local function isCombatNPC(model, hum)
     if hasVendorPrompt(model) then return false end
-    for _, c in ipairs(model:GetChildren()) do
-        if c:IsA("Tool") then return true end
+    if hasWeaponChild(model) then return true end
+    if NPCRoot and model.Parent == NPCRoot then return true end
+    local dn = string.lower(tostring(hum.DisplayName or ""))
+    for _, kw in ipairs(NPC_AI_KEYWORDS) do
+        if dn:find(kw, 1, true) then return true end
     end
     local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
-    if not root then return false end
-    local pos = root.Position
-    local last = lastNPCPos[model]
-    lastNPCPos[model] = pos
-    local moving = last and (pos - last).Magnitude > 0.5
-    if moving then return true end
+    if root then
+        local pos = root.Position
+        local last = lastNPCPos[model]
+        lastNPCPos[model] = pos
+        if last and (pos - last).Magnitude > 0.5 then return true end
+    end
     if model:GetAttribute("IsAI") == true or model:GetAttribute("Hostile") == true or model:GetAttribute("IsEnemy") == true then
         return true
     end
     for _, tag in ipairs(CS:GetTags(model)) do
         local lt = string.lower(tag)
-        if lt:find("bandit") or lt:find("outlaw") or lt:find("lawman") or lt:find("military") or lt:find("guard") then
+        if lt:find("bandit") or lt:find("outlaw") or lt:find("lawman") or lt:find("military") or lt:find("guard") or lt:find("shooter") then
             return true
         end
     end
@@ -609,11 +676,17 @@ end
 
 local function scanPlayers()
     PlayerModelCache = {}
-    if not PlayersRoot or not PlayersRoot.Parent then return end
-    for _, model in ipairs(PlayersRoot:GetChildren()) do
-        if model:IsA("Model") then
-            local plr = Players:FindFirstChild(model.Name)
-            if plr and plr ~= LP then PlayerModelCache[plr] = model end
+    if PlayersRoot and PlayersRoot.Parent then
+        for _, model in ipairs(PlayersRoot:GetChildren()) do
+            if model:IsA("Model") then
+                local plr = Players:FindFirstChild(model.Name)
+                if plr and plr ~= LP then PlayerModelCache[plr] = model end
+            end
+        end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and not PlayerModelCache[plr] and plr.Character then
+            PlayerModelCache[plr] = plr.Character
         end
     end
 end
@@ -651,8 +724,10 @@ local function scanNPCs()
         NPCCache[model] = {
             hp = hum.Health, maxHp = hum.MaxHealth or 0,
             name = model.Name,
+            displayName = hum.DisplayName or model.Name,
             isAI = combat,
             vendor = vendor,
+            hasWeapon = hasWeaponChild(model),
         }
     end
     if NPCRoot then
@@ -708,6 +783,9 @@ local BAD_KEYWORDS = {
     "body", "scope", "scopeBody", "barrel", "stock", "trigger", "grip", "cylinder",
     "revolver", "rifle", "shotgun", "pistol", "gun", "weapon", "tool", "hat", "shirt", "pants",
     "arm", "leg", "torso", "head", "character", "humanoid",
+}
+local PROP_KEYWORDS = {
+    "barrel", "explosive", "tnt", "dynamite", "powder", "keg", "bomb", "explosivo", "barril",
 }
 
 local function isBadName(name)
@@ -789,6 +867,39 @@ local function scanDropped()
     end
 end
 
+local function scanProps()
+    PropCache = {}
+    local seen = {}
+    local function consider(obj)
+        if not obj or not obj.Parent or seen[obj] then return end
+        seen[obj] = true
+        if obj:FindFirstChildOfClass("Humanoid") then return end
+        local ln = string.lower(obj.Name)
+        local isProp = false
+        for _, kw in ipairs(PROP_KEYWORDS) do
+            if ln:find(kw, 1, true) then isProp = true; break end
+        end
+        if not isProp then
+            for _, tag in ipairs(CS:GetTags(obj)) do
+                local lt = string.lower(tag)
+                for _, kw in ipairs(PROP_KEYWORDS) do
+                    if lt:find(kw, 1, true) then isProp = true; break end
+                end
+            end
+        end
+        if isProp then
+            local pos = getPos(obj)
+            if pos then PropCache[obj] = { pos = pos, name = obj.Name } end
+        end
+    end
+    scanTree(Workspace, 2, function(c)
+        if c:IsA("Model") or c:IsA("BasePart") then consider(c) end
+    end)
+    for _, tag in ipairs({"Explosive", "ExplosiveBarrel", "Barrel", "TNT", "Dynamite", "Bomb"}) do
+        for _, obj in ipairs(CS:GetTagged(tag)) do consider(obj) end
+    end
+end
+
 local function scanThunder()
     ThunderCache = {}
     if not GeometryRoot or not GeometryRoot.Parent then return end
@@ -814,6 +925,7 @@ task.spawn(function() while LP.Parent do pcall(scanAnimals); task.wait(1.5) end 
 task.spawn(function() while LP.Parent do pcall(scanNPCs); task.wait(1.0) end end)
 task.spawn(function() while LP.Parent do pcall(scanOres); task.wait(Config.OreRefreshRate) end end)
 task.spawn(function() while LP.Parent do pcall(scanDropped); task.wait(1.5) end end)
+task.spawn(function() while LP.Parent do pcall(scanProps); task.wait(2.5) end end)
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
@@ -841,8 +953,7 @@ local function DiagnoseNPCs()
         seen[model] = true
         local hum = model:FindFirstChildOfClass("Humanoid")
         local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
-        local hasTool = false
-        for _, c in ipairs(model:GetChildren()) do if c:IsA("Tool") then hasTool = true; break end end
+        local weapon = hasWeaponChild(model)
         local prompt = hasVendorPrompt(model)
         local moving = false
         if root then
@@ -861,10 +972,11 @@ local function DiagnoseNPCs()
         local team = "nil"
         local plr = Players:FindFirstChild(model.Name)
         if plr and plr.Team then team = plr.Team.Name end
+        local dn = hum and hum.DisplayName or "nil"
         table.insert(lines, string.format(
-            "[%s] %s | hum=%s tool=%s prompt=%s moving=%s team=%s | attrs={%s} | tags={%s} | parent=%s",
-            parentName, model.Name,
-            tostring(hum ~= nil), tostring(hasTool), tostring(prompt), tostring(moving),
+            "[%s] %s | display=%s | hum=%s weapon=%s prompt=%s moving=%s team=%s | attrs={%s} | tags={%s} | parent=%s",
+            parentName, model.Name, dn,
+            tostring(hum ~= nil), tostring(weapon), tostring(prompt), tostring(moving),
             team, table.concat(attrs, ","), table.concat(tags, ","),
             model.Parent and model.Parent:GetFullName() or "nil"
         ))
@@ -887,7 +999,7 @@ local function DiagnoseNPCs()
 end
 
 -- ============================================================
--- AIMBOT (filtra NPC parado/vendor)
+-- AIMBOT
 -- ============================================================
 local function isAimbotKeyDown()
     if Config.AimbotKey == "MouseButton2" then
@@ -958,7 +1070,7 @@ local function ApplyAimbot(dt)
         local newCF = CFrame.new(cur.Position, part.Position)
         local s = math.clamp(Config.AimbotSmooth or 0, 0, 10)
         local alpha = 1 - (s / 10) * 0.95
-        alpha = math.clamp(alpha, 0.05, 1)
+        alpha = math.clamp(alpha, 0.08, 1)
         cam.CFrame = cur:Lerp(newCF, alpha)
     end
 
@@ -970,7 +1082,7 @@ local function ApplyAimbot(dt)
     end
 end
 
-RunService:BindToRenderStep("ChinonAimbot", Enum.RenderPriority.Camera.Value + 1, ApplyAimbot)
+RunService:BindToRenderStep("ChinonAimbot", Enum.RenderPriority.Last.Value, ApplyAimbot)
 
 local fovCircle = nil
 local function UpdateFOVCircle()
@@ -1380,7 +1492,7 @@ local function RenderESP()
                                         local tag = info.vendor and "[VENDOR] " or (info.isAI and "[NPC IA] " or "[NPC] ")
                                         local hpTxt = Config.ESP_Health and string.format(" [%d]", math.floor(info.hp)) or ""
                                         local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                        d.name.Text = tag .. npc.Name .. hpTxt .. distTxt
+                                        d.name.Text = tag .. tostring(info.displayName or npc.Name) .. hpTxt .. distTxt
                                         d.name.Color = col
                                         d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
                                         d.name.Visible = true
@@ -1544,6 +1656,36 @@ local function RenderESP()
                 end
             end
         end
+
+        if Config.ESP_Props then
+            for obj, info in pairs(PropCache) do
+                if obj.Parent and info.pos then
+                    local dist = (info.pos - my).Magnitude
+                    local d = drawings[obj]
+                    if dist <= Config.MaxPropDist then
+                        local color = rgb(C.Prop)
+                        EnsureHighlight(obj, color)
+                        local sp, onScreen = ScreenPos(info.pos + Vector3.new(0, 1, 0))
+                        if onScreen then
+                            seenFrame[obj] = true
+                            d = EnsureDrawings(obj)
+                            if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
+                            if d.name then
+                                local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
+                                d.name.Text = "[EXPLOSIVO] " .. tostring(info.name or obj.Name) .. distTxt
+                                d.name.Color = color
+                                d.name.Position = sp
+                                d.name.Visible = true
+                            end
+                        else
+                            HideEntityDrawings(d)
+                        end
+                    else
+                        HideEntityDrawings(d)
+                    end
+                end
+            end
+        end
     end)
 
     if not ok then
@@ -1647,7 +1789,7 @@ Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamB
 
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.new(0, 320, 0, 14); SubTitle.Position = UDim2.new(0.5, -160, 0, 33)
-SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.4"
+SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.5"
 SubTitle.TextColor3 = Color3.fromRGB(180, 50, 58); SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
 
 local HubBtn = Instance.new("TextButton")
@@ -1973,6 +2115,10 @@ AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v)
 AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
 AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
 
+local cW3 = MakeCard(worldPage, "PROPS / EXPLOSIVOS", 0, 316, 288, 140)
+AddRowSwitch(cW3, "ESP Barris Explosivos", "Barrel / TNT / Bombs", 28, Config.ESP_Props, function(v) Config.ESP_Props = v end)
+AddRowSlider(cW3, "Dist. Max Prop", 62, 100, 2000, Config.MaxPropDist, 0, function(v) Config.MaxPropDist = v end)
+
 -- PAGINA MODS
 local modsPage = Pages["MODS"]
 local modsTitle = Instance.new("TextLabel")
@@ -2067,6 +2213,7 @@ local colorKeys = {
     { key = "Ore", label = "Minerio" },
     { key = "Loot", label = "Loot" },
     { key = "Money", label = "Dinheiro" },
+    { key = "Prop", label = "Prop Explosivo" },
     { key = "ChamsFill", label = "Chams" },
     { key = "Box", label = "Box" },
     { key = "BoxFill", label = "Box Fill" },
@@ -2366,4 +2513,4 @@ _G._ChinonKill[PLACE_ID] = function()
 end
 
 SetTWWVisible(true)
-print("[CHINON HUB] TWW v9.4 carregado. RightControl alterna TWW <-> Hub.")
+print("[CHINON HUB] TWW v9.5 carregado. RightControl alterna TWW <-> Hub.")
