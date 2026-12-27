@@ -1,11 +1,11 @@
--- language: Lua, file: main_hub.lua, target: Roblox executores (Xeno, Velocity, Solara, Potassium, Wave, Delta, Arceus)
--- CHINON HUB — Main Loader (multi-game) v2
--- Detecta game.PlaceId, destaca o game atual na lista, carrega automático só se registrado.
+-- language: Lua, file: main_hub.lua, target: Roblox executores
+-- CHINON HUB — Main Loader v3
+-- Correções: fecha o hub ao carregar módulo com sucesso, botão Kill Hub, SelectTab estável,
+-- proteção contra loop de erro, limpeza completa no Kill.
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS        = game:GetService("UserInputService")
-local TweenSvc   = game:GetService("TweenService")
 local HttpSvc    = game:GetService("HttpService")
 local MktSvc     = game:GetService("MarketplaceService")
 local LP         = Players.LocalPlayer
@@ -32,8 +32,6 @@ local Cap = {
     getclipboard=type(getclipboard)=="function",
     loadstring=type(loadstring)=="function",
     load=type(load)=="function",
-    hookmetamethod=type(hookmetamethod)=="function",
-    getconnections=type(getconnections)=="function",
 }
 local FS_OK = false
 if Cap.writefile and Cap.readfile and Cap.isfile then
@@ -65,7 +63,7 @@ local Registry = {
     {
         placeId = 2317712696,
         name    = "The Wild West",
-        tag     = "ESP Animais/Lendários · Thunderstruck · Minérios · Aimbot",
+        tag     = "TWW HUB · ESP + RADAR",
         url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua",
         fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua",
     },
@@ -77,7 +75,6 @@ local function FindEntryByPlaceId(pid)
     end
     return nil
 end
-
 local CurrentEntry = FindEntryByPlaceId(GameInfo.placeId)
 
 -- ============================================================
@@ -89,9 +86,7 @@ local loadingInProgress = {}
 local function FetchSource(url)
     local ok, body = pcall(function() return game:HttpGet(url, true) end)
     if not ok then return nil, "HTTP: " .. tostring(body) end
-    if type(body) ~= "string" or #body < 50 then
-        return nil, "resposta inválida ou curta"
-    end
+    if type(body) ~= "string" or #body < 50 then return nil, "resposta inválida" end
     return body, nil
 end
 
@@ -107,6 +102,14 @@ local function Compile(body, name)
         return nil, err
     end
     return nil, "loadstring/load indisponível"
+end
+
+-- Kill do módulo de um game específico (chama _G._ChinonKill[placeId])
+local function KillEntry(pid)
+    if _G._ChinonKill and type(_G._ChinonKill[pid]) == "function" then
+        pcall(_G._ChinonKill[pid])
+    end
+    loadedScripts[pid] = nil
 end
 
 local function RunScriptFor(entry, silent)
@@ -181,7 +184,6 @@ local function New(i, p, par)
 end
 local function Corner(o, r) return New("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
 local function Stroke(o, c, t) return New("UIStroke", { Color = c or Theme.border, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o) end
-local function Pad(o, p) return New("UIPadding", { PaddingTop=UDim.new(0,p), PaddingBottom=UDim.new(0,p), PaddingLeft=UDim.new(0,p), PaddingRight=UDim.new(0,p) }, o) end
 
 -- ============================================================
 -- GUI
@@ -231,6 +233,15 @@ New("TextLabel", {
     TextColor3 = Theme.accentDim, Font = Enum.Font.GothamBold, TextSize = 11, Parent = TopBar,
 })
 
+-- Botão Kill Hub (destaca no topo)
+local KillHubBtn = New("TextButton", {
+    Size = UDim2.new(0, 78, 0, 34), Position = UDim2.new(1, -168, 0, 15),
+    BackgroundColor3 = Theme.red, Text = "KILL",
+    TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 12,
+    AutoButtonColor = false, Parent = TopBar,
+})
+Corner(KillHubBtn, 8); Stroke(KillHubBtn, Color3.fromRGB(255, 100, 100), 1)
+
 local MinBtn = New("TextButton", {
     Size = UDim2.new(0, 34, 0, 34), Position = UDim2.new(1, -84, 0, 15),
     BackgroundColor3 = Theme.chip, Text = "—",
@@ -268,23 +279,26 @@ local Content = New("Frame", {
     BackgroundColor3 = Theme.bg, BorderSizePixel = 0, Parent = Main,
 })
 local Pages = {}
+local TabButtons = {}
 
-local function SelectTab(name)
+local function SelectTab(key)
     for k, t in pairs(Pages) do
-        local isCur = (k == name)
+        local isCur = (k == key)
         t.page.Visible = isCur
-        t.bar.Visible = isCur
-        if isCur then
-            t.btn.BackgroundColor3 = Color3.fromRGB(44, 24, 16)
-            t.btn.TextColor3 = Theme.accent
+        if t.bar then t.bar.Visible = isCur end
+    end
+    for k, btn in pairs(TabButtons) do
+        if k == key then
+            btn.BackgroundColor3 = Color3.fromRGB(44, 24, 16)
+            btn.TextColor3 = Theme.accent
         else
-            t.btn.BackgroundColor3 = Theme.panel2
-            t.btn.TextColor3 = Theme.text
+            btn.BackgroundColor3 = Theme.panel2
+            btn.TextColor3 = Theme.text
         end
     end
 end
 
-local function MakeTab(name, order, builder)
+local function MakeTab(name, key, order, builder)
     local btn = New("TextButton", {
         Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = Theme.panel2,
         Text = "   " .. name, TextXAlignment = Enum.TextXAlignment.Left,
@@ -302,8 +316,9 @@ local function MakeTab(name, order, builder)
         BackgroundTransparency = 1, Visible = false, Parent = Content,
     })
     builder(page)
-    Pages[name] = { btn = btn, page = page, bar = bar }
-    btn.MouseButton1Click:Connect(function() SelectTab(name) end)
+    Pages[key] = { page = page, bar = bar }
+    TabButtons[key] = btn
+    btn.MouseButton1Click:Connect(function() SelectTab(key) end)
     return btn
 end
 
@@ -340,16 +355,14 @@ local function Btn(parent, text, x, y, w, color, onClick)
 end
 
 -- ============================================================
--- PÁGINA: JOGOS
+-- PÁGINAS
 -- ============================================================
 local gamesPageRef
 
 local function BuildGameList()
     local page = gamesPageRef
     if not page then return end
-    for _, child in ipairs(page:GetChildren()) do
-        child:Destroy()
-    end
+    for _, child in ipairs(page:GetChildren()) do child:Destroy() end
 
     local totalH = 60 + #Registry * 92
     local listCard = Card(page, "JOGOS REGISTRADOS", 0, totalH)
@@ -369,26 +382,25 @@ local function BuildGameList()
         Stroke(row, isCurrent and Theme.accent or Theme.border, 1)
 
         New("TextLabel", {
-            Size = UDim2.new(1, -130, 0, 20), Position = UDim2.new(0, 12, 0, 8),
+            Size = UDim2.new(1, -220, 0, 20), Position = UDim2.new(0, 12, 0, 8),
             BackgroundTransparency = 1, Text = entry.name,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextColor3 = isCurrent and Theme.accent or Theme.text,
             Font = Enum.Font.GothamBold, TextSize = 14, Parent = row,
         })
         New("TextLabel", {
-            Size = UDim2.new(1, -130, 0, 16), Position = UDim2.new(0, 12, 0, 28),
+            Size = UDim2.new(1, -220, 0, 16), Position = UDim2.new(0, 12, 0, 28),
             BackgroundTransparency = 1, Text = "PlaceId: " .. tostring(entry.placeId),
             TextXAlignment = Enum.TextXAlignment.Left,
             TextColor3 = Theme.textMute, Font = Enum.Font.Code, TextSize = 11, Parent = row,
         })
         New("TextLabel", {
-            Size = UDim2.new(1, -130, 0, 16), Position = UDim2.new(0, 12, 0, 44),
+            Size = UDim2.new(1, -220, 0, 16), Position = UDim2.new(0, 12, 0, 44),
             BackgroundTransparency = 1, Text = entry.tag or "",
             TextXAlignment = Enum.TextXAlignment.Left,
             TextColor3 = Theme.textDim, Font = Enum.Font.Gotham, TextSize = 11, Parent = row,
         })
 
-        -- Tag ATUAL
         if isCurrent then
             local tagBg = New("Frame", {
                 Size = UDim2.new(0, 64, 0, 20), Position = UDim2.new(0, 12, 0, 60),
@@ -402,7 +414,6 @@ local function BuildGameList()
             })
         end
 
-        -- Tag CARREGADO
         if isLoaded then
             local tagBg = New("Frame", {
                 Size = UDim2.new(0, 80, 0, 20), Position = UDim2.new(0, 82, 0, 60),
@@ -416,10 +427,9 @@ local function BuildGameList()
             })
         end
 
-        -- Botão carregar (relativo à direita)
         local btnLabel = "Carregar"
         local btnColor = Theme.accent
-        if isLoaded then btnLabel = "Carregado"; btnColor = Theme.textMute end
+        if isLoaded then btnLabel = "Descarregar"; btnColor = Theme.red end
         if isLoading then btnLabel = "Carregando..."; btnColor = Theme.chip end
 
         local btn = New("TextButton", {
@@ -431,8 +441,17 @@ local function BuildGameList()
         })
         Corner(btn, 7); Stroke(btn, Color3.fromRGB(60, 60, 70), 1)
         btn.MouseButton1Click:Connect(function()
-            if isLoaded or isLoading then return end
-            RunScriptFor(entry, false)
+            if isLoading then return end
+            if isLoaded then
+                KillEntry(entry.placeId)
+                BuildGameList()
+                return
+            end
+            local ok, err = RunScriptFor(entry, false)
+            if ok then
+                -- fecha o hub e deixa o módulo do jogo visível
+                SetHidden(true)
+            end
             BuildGameList()
         end)
 
@@ -440,14 +459,9 @@ local function BuildGameList()
     end
 end
 
--- ============================================================
--- PÁGINAS
--- ============================================================
-MakeTab("Games", 1, function(page)
-    gamesPageRef = page
-end)
+MakeTab("Games", "games", 1, function(page) gamesPageRef = page end)
 
-MakeTab("Status", 2, function(page)
+MakeTab("Status", "status", 2, function(page)
     local c = Card(page, "INFORMAÇÕES DO JOGO ATUAL", 0, 140)
     New("TextLabel", {
         Size = UDim2.new(1, -28, 0, 20), Position = UDim2.new(0, 14, 0, 36),
@@ -478,18 +492,19 @@ MakeTab("Status", 2, function(page)
     local c2 = Card(page, "AÇÕES", 152, 96)
     Btn(c2, "Carregar script do jogo atual", 14, 40, 200, Theme.accent, function()
         if CurrentEntry then
-            RunScriptFor(CurrentEntry, false)
+            local ok = RunScriptFor(CurrentEntry, false)
+            if ok then SetHidden(true) end
             BuildGameList()
         else
             print("[CHINON HUB] nenhum script registrado para " .. tostring(GameInfo.placeId))
         end
     end)
-    Btn(c2, "Recarregar lista", 224, 40, 120, Theme.chip, function()
-        BuildGameList()
+    Btn(c2, "Kill tudo", 224, 40, 120, Theme.red, function()
+        KillHub()
     end)
 end)
 
-SelectTab("Games")
+SelectTab("games")
 BuildGameList()
 
 -- ============================================================
@@ -505,7 +520,7 @@ local Floating = New("TextButton", {
 Corner(Floating, 10); Stroke(Floating, Theme.accent, 1.5)
 
 local hidden = false
-local function SetHidden(v)
+function SetHidden(v)
     hidden = v
     Main.Visible = not v
     Floating.Visible = v
@@ -523,26 +538,30 @@ UIS.InputBegan:Connect(function(input, gp)
 end)
 
 -- ============================================================
--- KILL GLOBAL
+-- KILL HUB
 -- ============================================================
-local function KillAll()
+local function KillHub()
     for pid, _ in pairs(loadedScripts) do
         if _G._ChinonKill and type(_G._ChinonKill[pid]) == "function" then
             pcall(_G._ChinonKill[pid])
         end
     end
     loadedScripts = {}
-    pcall(function() Gui:Destroy() end)
     _G._ChinonMainHub = nil
-    print("[CHINON HUB] killed.")
+    _G._ChinonKill = {}
+    pcall(function() Gui:Destroy() end)
+    print("[CHINON HUB] kill hub executado.")
 end
-CloseBtn.MouseButton1Click:Connect(KillAll)
+
+CloseBtn.MouseButton1Click:Connect(KillHub)
+KillHubBtn.MouseButton1Click:Connect(KillHub)
 
 _G._ChinonMainHub = {
     Registry = Registry,
     RunScriptFor = RunScriptFor,
     BuildGameList = BuildGameList,
-    KillAll = KillAll,
+    KillHub = KillHub,
+    SetHidden = SetHidden,
     GameInfo = GameInfo,
     loadedScripts = loadedScripts,
 }
@@ -569,8 +588,9 @@ PrintBanner()
 
 if CurrentEntry then
     print("[CHINON HUB] game detectado: " .. CurrentEntry.name .. " — carregando automático")
-    RunScriptFor(CurrentEntry, true)
+    local ok = RunScriptFor(CurrentEntry, true)
     BuildGameList()
+    if ok then SetHidden(true) end
 else
     print("[CHINON HUB] nenhum script registrado para PlaceId " .. tostring(GameInfo.placeId))
 end
