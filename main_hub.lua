@@ -1,5 +1,5 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores (Xeno, Velocity, Solara, Potassium, Wave, Delta, Arceus)
--- CHINON HUB v8 — Loader multi-game + Spy Reader + mantem versao TEST anterior.
+-- CHINON HUB v9 — Loader multi-game + Spy Reader + exclusividade de janela (Hub <-> Jogo).
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -45,7 +45,7 @@ pcall(function()
 end)
 
 -- ============================================================
--- REGISTRY (Main + Test anterior)
+-- REGISTRY (Principal + Test anterior)
 -- ============================================================
 local CACHE_TAG = tostring(os.time())
 
@@ -53,7 +53,7 @@ local Registry = {
     {
         placeId = 2317712696,
         name    = "The Wild West",
-        tag     = "ESP + AIMBOT + RADAR + TEAM COLOR",
+        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR",
         url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
         fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
     },
@@ -311,22 +311,22 @@ local function StartInternalSpy()
 end
 
 -- ============================================================
--- THEME / HELPERS
+-- TEMA / UI HELPERS (otimizado: listener único para sliders/drag)
 -- ============================================================
 local Theme = {
-    bg        = Color3.fromRGB(11, 11, 14),
-    panel     = Color3.fromRGB(18, 18, 22),
-    panel2    = Color3.fromRGB(25, 25, 30),
-    card      = Color3.fromRGB(20, 20, 25),
-    border    = Color3.fromRGB(42, 42, 50),
+    bg        = Color3.fromRGB(10, 10, 13),
+    panel     = Color3.fromRGB(16, 16, 20),
+    panel2    = Color3.fromRGB(23, 23, 28),
+    card      = Color3.fromRGB(19, 19, 24),
+    border    = Color3.fromRGB(40, 40, 48),
     text      = Color3.fromRGB(240, 240, 245),
-    textDim   = Color3.fromRGB(165, 165, 178),
+    textDim   = Color3.fromRGB(160, 160, 174),
     textMute  = Color3.fromRGB(105, 105, 118),
     accent    = Color3.fromRGB(230, 45, 55),
     accentDim = Color3.fromRGB(140, 28, 36),
     green     = Color3.fromRGB(45, 195, 105),
     red       = Color3.fromRGB(215, 55, 55),
-    chip      = Color3.fromRGB(34, 34, 42),
+    chip      = Color3.fromRGB(32, 32, 40),
 }
 
 local function New(i, p, par)
@@ -348,21 +348,32 @@ local Gui = New("ScreenGui", {
 
 local Main = New("Frame", {
     Name = "Main",
-    Size = UDim2.new(0, 740, 0, 500),
-    Position = UDim2.new(0.5, -370, 0.5, -250),
+    Size = UDim2.new(0, 720, 0, 480),
+    Position = UDim2.new(0.5, -360, 0.5, -240),
     BackgroundColor3 = Theme.bg,
     BorderSizePixel = 0,
     Active = true,
-    Draggable = false, -- Custom drag no TopBar para nao mover ao clicar em slider
+    Draggable = false,
     ClipsDescendants = true,
 }, Gui)
-Corner(Main, 12); Stroke(Main, Color3.fromRGB(55, 55, 65), 1)
+Corner(Main, 12); Stroke(Main, Color3.fromRGB(52, 52, 62), 1)
 
--- Custom drag (TopBar apenas)
-local dragging, dragStart, startPos = false, nil, nil
+-- Drag único (só TopBar)
+local dragTarget, dragStart, dragOrigin = nil, nil, nil
+UIS.InputChanged:Connect(function(i)
+    if dragTarget and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - dragStart
+        dragTarget.Position = UDim2.new(dragOrigin.X.Scale, dragOrigin.X.Offset + d.X, dragOrigin.Y.Scale, dragOrigin.Y.Offset + d.Y)
+    end
+end)
+UIS.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragTarget = nil
+    end
+end)
 
 local TopBar = New("Frame", {
-    Size = UDim2.new(1, 0, 0, 60),
+    Size = UDim2.new(1, 0, 0, 58),
     BackgroundColor3 = Theme.panel,
     BorderSizePixel = 0,
     Active = true,
@@ -376,73 +387,61 @@ New("Frame", {
 
 TopBar.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
+        dragTarget = Main
         dragStart = input.Position
-        startPos = Main.Position
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then dragging = false end
-        end)
-    end
-end)
-UIS.InputChanged:Connect(function(input)
-    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local delta = input.Position - dragStart
-        Main.Position = UDim2.new(
-            startPos.X.Scale, startPos.X.Offset + delta.X,
-            startPos.Y.Scale, startPos.Y.Offset + delta.Y
-        )
+        dragOrigin = Main.Position
     end
 end)
 
 local LogoBox = New("Frame", {
-    Size = UDim2.new(0, 42, 0, 42), Position = UDim2.new(0, 14, 0, 9),
+    Size = UDim2.new(0, 40, 0, 40), Position = UDim2.new(0, 12, 0, 9),
     BackgroundColor3 = Color3.fromRGB(36, 14, 16), BorderSizePixel = 0, Parent = TopBar,
 })
-Corner(LogoBox, 10); Stroke(LogoBox, Theme.accent, 1.5)
+Corner(LogoBox, 9); Stroke(LogoBox, Theme.accent, 1.5)
 New("TextLabel", {
     Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
     Text = "C", TextColor3 = Theme.accent,
-    Font = Enum.Font.GothamBlack, TextSize = 24, Parent = LogoBox,
+    Font = Enum.Font.GothamBlack, TextSize = 22, Parent = LogoBox,
 })
 
 New("TextLabel", {
-    Size = UDim2.new(0, 300, 0, 24), Position = UDim2.new(0.5, -150, 0, 10),
+    Size = UDim2.new(0, 300, 0, 24), Position = UDim2.new(0.5, -150, 0, 9),
     BackgroundTransparency = 1, Text = "CHINON HUB",
-    TextColor3 = Theme.text, Font = Enum.Font.GothamBlack, TextSize = 21, Parent = TopBar,
+    TextColor3 = Theme.text, Font = Enum.Font.GothamBlack, TextSize = 20, Parent = TopBar,
 })
 New("TextLabel", {
-    Size = UDim2.new(0, 380, 0, 16), Position = UDim2.new(0.5, -190, 0, 35),
+    Size = UDim2.new(0, 360, 0, 15), Position = UDim2.new(0.5, -180, 0, 33),
     BackgroundTransparency = 1,
     Text = "MULTI-GAME LOADER  ·  " .. string.upper(EXEC_NAME),
-    TextColor3 = Theme.accent, Font = Enum.Font.GothamBold, TextSize = 10, Parent = TopBar,
+    TextColor3 = Theme.accent, Font = Enum.Font.GothamBold, TextSize = 9, Parent = TopBar,
 })
 
 local KillHubBtn = New("TextButton", {
-    Size = UDim2.new(0, 72, 0, 32), Position = UDim2.new(1, -162, 0, 14),
+    Size = UDim2.new(0, 68, 0, 30), Position = UDim2.new(1, -154, 0, 14),
     BackgroundColor3 = Theme.red, Text = "KILL",
-    TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 11,
+    TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 10,
     AutoButtonColor = false, Parent = TopBar,
 })
 Corner(KillHubBtn, 7); Stroke(KillHubBtn, Color3.fromRGB(255, 110, 110), 1)
 
 local MinBtn = New("TextButton", {
-    Size = UDim2.new(0, 32, 0, 32), Position = UDim2.new(1, -82, 0, 14),
+    Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(1, -78, 0, 14),
     BackgroundColor3 = Theme.chip, Text = "—",
-    TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 15,
+    TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 14,
     AutoButtonColor = false, Parent = TopBar,
 })
 Corner(MinBtn, 7); Stroke(MinBtn, Theme.border, 1)
 
 local CloseBtn = New("TextButton", {
-    Size = UDim2.new(0, 32, 0, 32), Position = UDim2.new(1, -44, 0, 14),
+    Size = UDim2.new(0, 30, 0, 30), Position = UDim2.new(1, -42, 0, 14),
     BackgroundColor3 = Theme.accentDim, Text = "×",
-    TextColor3 = Theme.text, Font = Enum.Font.GothamBlack, TextSize = 18,
+    TextColor3 = Theme.text, Font = Enum.Font.GothamBlack, TextSize = 17,
     AutoButtonColor = false, Parent = TopBar,
 })
 Corner(CloseBtn, 7); Stroke(CloseBtn, Theme.accent, 1)
 
 local Sidebar = New("Frame", {
-    Size = UDim2.new(0, 175, 1, -60), Position = UDim2.new(0, 0, 0, 60),
+    Size = UDim2.new(0, 170, 1, -58), Position = UDim2.new(0, 0, 0, 58),
     BackgroundColor3 = Theme.panel, BorderSizePixel = 0, Parent = Main,
 })
 New("Frame", {
@@ -457,7 +456,7 @@ local SideList = New("Frame", {
 New("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = SideList })
 
 local Content = New("Frame", {
-    Size = UDim2.new(1, -175, 1, -60), Position = UDim2.new(0, 175, 0, 60),
+    Size = UDim2.new(1, -170, 1, -58), Position = UDim2.new(0, 170, 0, 58),
     BackgroundColor3 = Theme.bg, BorderSizePixel = 0, ClipsDescendants = true, Parent = Main,
 })
 
@@ -470,7 +469,7 @@ local function SelectTab(key)
     end
     for k, btn in pairs(TabButtons) do
         if k == key then
-            btn.BackgroundColor3 = Color3.fromRGB(40, 20, 24)
+            btn.BackgroundColor3 = Color3.fromRGB(40, 18, 22)
             btn.TextColor3 = Theme.accent
         else
             btn.BackgroundColor3 = Theme.panel2
@@ -481,14 +480,14 @@ end
 
 local function MakeTab(name, key, order, builder)
     local btn = New("TextButton", {
-        Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = Theme.panel2,
+        Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = Theme.panel2,
         Text = "   " .. name, TextXAlignment = Enum.TextXAlignment.Left,
-        TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 13,
+        TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 12,
         AutoButtonColor = false, LayoutOrder = order, Parent = SideList,
     })
-    Corner(btn, 8)
+    Corner(btn, 7)
     local bar = New("Frame", {
-        Size = UDim2.new(0, 3, 0, 20), Position = UDim2.new(0, 4, 0.5, -10),
+        Size = UDim2.new(0, 3, 0, 18), Position = UDim2.new(0, 4, 0.5, -9),
         BackgroundColor3 = Theme.accent, BorderSizePixel = 0, Visible = false, Parent = btn,
     })
     Corner(bar, 2)
@@ -539,6 +538,42 @@ local function Btn(parent, text, x, y, w, color, onClick)
 end
 
 -- ============================================================
+-- EXCLUSIVIDADE DE UI (Hub <-> Jogo)
+-- ============================================================
+local hubVisible = true
+local Floating
+
+local function SwitchToHub()
+    hubVisible = true
+    Main.Visible = true
+    if Floating then Floating.Visible = false end
+    if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
+end
+
+local function SwitchToGame()
+    if _G._ChinonTWW_SetVisible then
+        pcall(_G._ChinonTWW_SetVisible, true)
+        hubVisible = false
+        Main.Visible = false
+        if Floating then Floating.Visible = false end
+    else
+        print("[CHINON HUB] Modulo do jogo nao esta carregado.")
+    end
+end
+
+local function SetHubVisible(v)
+    if v then SwitchToHub() else
+        hubVisible = false
+        Main.Visible = false
+        if Floating then Floating.Visible = true end
+    end
+end
+
+_G._ChinonHub_SwitchToHub = SwitchToHub
+_G._ChinonHub_SwitchToGame = SwitchToGame
+_G._ChinonHub_SetVisible = SetHubVisible
+
+-- ============================================================
 -- PAGINA: JOGO LISTA
 -- ============================================================
 local gamesPageRef
@@ -548,9 +583,9 @@ local function BuildGameList()
     if not page then return end
     for _, child in ipairs(page:GetChildren()) do child:Destroy() end
 
-    local cardH = 56 + #Registry * 86
-    local listCard = Card(page, "JOGO REGISTRADO", 0, 0, 520, cardH)
-    local y = 34
+    local cardH = 52 + #Registry * 84
+    local listCard = Card(page, "JOGO REGISTRADO", 0, 0, 510, cardH)
+    local y = 32
 
     for _, entry in ipairs(Registry) do
         local isCurrent = (entry.placeId == GameInfo.placeId) and not string.find(entry.name, "TEST", 1, true)
@@ -558,28 +593,28 @@ local function BuildGameList()
         local isLoading = (loadingInProgress[entry.name] == true)
 
         local row = New("Frame", {
-            Size = UDim2.new(1, -24, 0, 78), Position = UDim2.new(0, 12, 0, y),
-            BackgroundColor3 = isCurrent and Color3.fromRGB(34, 18, 22) or Theme.panel2,
+            Size = UDim2.new(1, -24, 0, 76), Position = UDim2.new(0, 12, 0, y),
+            BackgroundColor3 = isCurrent and Color3.fromRGB(32, 17, 21) or Theme.panel2,
             BorderSizePixel = 0, Parent = listCard,
         })
         Corner(row, 8)
         Stroke(row, isCurrent and Theme.accent or Theme.border, 1)
 
         New("TextLabel", {
-            Size = UDim2.new(1, -210, 0, 20), Position = UDim2.new(0, 10, 0, 8),
+            Size = UDim2.new(1, -200, 0, 18), Position = UDim2.new(0, 10, 0, 7),
             BackgroundTransparency = 1, Text = entry.name,
             TextXAlignment = Enum.TextXAlignment.Left,
             TextColor3 = isCurrent and Theme.accent or Theme.text,
             Font = Enum.Font.GothamBold, TextSize = 13, Parent = row,
         })
         New("TextLabel", {
-            Size = UDim2.new(1, -210, 0, 14), Position = UDim2.new(0, 10, 0, 28),
+            Size = UDim2.new(1, -200, 0, 13), Position = UDim2.new(0, 10, 0, 26),
             BackgroundTransparency = 1, Text = "PlaceID: " .. tostring(entry.placeId),
             TextXAlignment = Enum.TextXAlignment.Left,
             TextColor3 = Theme.textMute, Font = Enum.Font.Code, TextSize = 10, Parent = row,
         })
         New("TextLabel", {
-            Size = UDim2.new(1, -210, 0, 14), Position = UDim2.new(0, 10, 0, 44),
+            Size = UDim2.new(1, -200, 0, 13), Position = UDim2.new(0, 10, 0, 41),
             BackgroundTransparency = 1, Text = entry.tag or "",
             TextXAlignment = Enum.TextXAlignment.Left,
             TextColor3 = Theme.textDim, Font = Enum.Font.Gotham, TextSize = 10, Parent = row,
@@ -587,7 +622,7 @@ local function BuildGameList()
 
         if isCurrent then
             local tagBg = New("Frame", {
-                Size = UDim2.new(0, 58, 0, 18), Position = UDim2.new(0, 10, 0, 58),
+                Size = UDim2.new(0, 56, 0, 17), Position = UDim2.new(0, 10, 0, 56),
                 BackgroundColor3 = Theme.accent, BorderSizePixel = 0, Parent = row,
             })
             Corner(tagBg, 5)
@@ -599,7 +634,7 @@ local function BuildGameList()
         end
         if isLoaded then
             local tagBg = New("Frame", {
-                Size = UDim2.new(0, 72, 0, 18), Position = UDim2.new(0, 72, 0, 58),
+                Size = UDim2.new(0, 70, 0, 17), Position = UDim2.new(0, 70, 0, 56),
                 BackgroundColor3 = Theme.green, BorderSizePixel = 0, Parent = row,
             })
             Corner(tagBg, 5)
@@ -615,7 +650,7 @@ local function BuildGameList()
         elseif isLoading then btnLabel, btnColor = "Aguarde...", Theme.chip end
 
         local btn = New("TextButton", {
-            Size = UDim2.new(0, 92, 0, 30), Position = UDim2.new(1, -102, 0, 24),
+            Size = UDim2.new(0, 88, 0, 28), Position = UDim2.new(1, -98, 0, 24),
             BackgroundColor3 = btnColor, Text = btnLabel,
             TextColor3 = Theme.text, Font = Enum.Font.GothamBold, TextSize = 11,
             AutoButtonColor = false, Parent = row,
@@ -631,153 +666,57 @@ local function BuildGameList()
             end
             local ok = RunScriptFor(entry, false)
             if ok and isCurrent then
-                SetHidden(true)
-                if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+                SwitchToGame()
             end
             BuildGameList()
         end)
 
-        y = y + 86
+        y = y + 84
     end
 end
 
-MakeTab("JOGO LISTA", "games", 1, function(page)
-    gamesPageRef = page
-end)
+MakeTab("JOGO LISTA", "games", 1, function(page) gamesPageRef = page end)
 
 -- ============================================================
--- PAGINA: INFO DO JOGO
+-- PAGINA: INFO ATUAL
 -- ============================================================
 MakeTab("INFO ATUAL", "status", 2, function(page)
-    local c = Card(page, "INFORMACAO DO JOGO", 0, 0, 520, 130)
+    local c = Card(page, "INFORMACAO DO JOGO", 0, 0, 510, 122)
     New("TextLabel", {
-        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 32),
+        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 30),
         BackgroundTransparency = 1, Text = "PlaceID: " .. tostring(GameInfo.placeId),
         TextXAlignment = Enum.TextXAlignment.Left,
         TextColor3 = Theme.text, Font = Enum.Font.Code, TextSize = 12, Parent = c,
     })
     New("TextLabel", {
-        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 54),
+        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 51),
         BackgroundTransparency = 1, Text = "PlaceName: " .. tostring(GameInfo.name),
         TextXAlignment = Enum.TextXAlignment.Left,
         TextColor3 = Theme.text, Font = Enum.Font.Code, TextSize = 12, Parent = c,
     })
     New("TextLabel", {
-        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 76),
+        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 72),
         BackgroundTransparency = 1, Text = "Creator: " .. tostring(GameInfo.creator),
         TextXAlignment = Enum.TextXAlignment.Left,
         TextColor3 = Theme.textDim, Font = Enum.Font.Code, TextSize = 12, Parent = c,
     })
     New("TextLabel", {
-        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 98),
+        Size = UDim2.new(1, -24, 0, 18), Position = UDim2.new(0, 12, 0, 93),
         BackgroundTransparency = 1, Text = "Modulo: " .. (CurrentEntry and CurrentEntry.name or "Nenhum"),
         TextXAlignment = Enum.TextXAlignment.Left,
         TextColor3 = Theme.accent, Font = Enum.Font.GothamBold, TextSize = 12, Parent = c,
     })
 
-    local c2 = Card(page, "ACAO RAPIDA", 0, 142, 520, 126)
-    Btn(c2, "Carregar jogo atual", 12, 38, 160, Theme.accent, function()
-        if CurrentEntry then
-            local ok = RunScriptFor(CurrentEntry, false)
-            if ok then
-                SetHidden(true)
-                if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
-            end
-            BuildGameList()
-        end
-    end)
-    Btn(c2, "Abrir menu TWW", 182, 38, 140, Theme.green, function()
-        if _G._ChinonTWW_OpenMenu then
-            pcall(_G._ChinonTWW_OpenMenu)
-            SetHidden(true)
-        end
-    end)
-    Btn(c2, "Kill tudo", 12, 80, 110, Theme.red, function() KillHub() end)
-    Btn(c2, "Recarregar lista", 132, 80, 130, Theme.chip, function() BuildGameList() end)
+    local c2 = Card(page, "ACAO RAPIDA", 0, 134, 510, 118)
+    Btn(c2, "Ir para menu do jogo", 12, 36, 150, Theme.accent, function() SwitchToGame() end)
+    Btn(c2, "Kill tudo", 172, 36, 100, Theme.red, function() KillHub() end)
+    Btn(c2, "Recarregar lista", 282, 36, 120, Theme.chip, function() BuildGameList() end)
 end)
 
 -- ============================================================
 -- PAGINA: SPY READER
 -- ============================================================
 local spyRawBox, spyResultBox, spyLogBox, spyInternalBtn
-
-MakeTab("SPY READER", "spy", 3, function(page)
-    local c1 = Card(page, "VECTOR SPY ENTRADA", 0, 0, 520, 126)
-    spyRawBox = New("TextBox", {
-        Size = UDim2.new(1, -24, 0, 68), Position = UDim2.new(0, 12, 0, 30),
-        BackgroundColor3 = Theme.panel2, BorderSizePixel = 0,
-        Text = "", PlaceholderText = "Cole dump do Vector aqui...",
-        TextColor3 = Theme.text, PlaceholderColor3 = Theme.textMute,
-        Font = Enum.Font.Code, TextSize = 11, TextWrapped = true,
-        ClearTextOnFocus = false, Parent = c1,
-    })
-    Corner(spyRawBox, 6)
-
-    Btn(c1, "Ler Clipboard", 12, 102, 100, Theme.accent, function()
-        if Cap.getclipboard then
-            local ok, raw = pcall(getclipboard)
-            if ok and type(raw) == "string" then
-                spyRawBox.Text = raw
-                ShowSpyInfo(AddSpyLog(raw, "clipboard"))
-            end
-        end
-    end)
-    Btn(c1, "Ler spy.txt", 120, 102, 90, Theme.chip, function()
-        if Cap.readfile and Cap.isfile and isfile("spy.txt") then
-            local ok, raw = pcall(readfile, "spy.txt")
-            if ok and type(raw) == "string" then
-                spyRawBox.Text = raw
-                ShowSpyInfo(AddSpyLog(raw, "spy.txt"))
-            end
-        end
-    end)
-    Btn(c1, "Analisar", 218, 102, 86, Theme.green, function()
-        ShowSpyInfo(AddSpyLog(spyRawBox.Text, "manual"))
-    end)
-    spyInternalBtn = Btn(c1, "Spy Interno: OFF", 312, 102, 122, Theme.chip, function()
-        internalSpyOn = not internalSpyOn
-        if internalSpyOn then
-            StartInternalSpy()
-            spyInternalBtn.Text = "Spy Interno: ON"
-            spyInternalBtn.BackgroundColor3 = Theme.green
-        else
-            spyInternalBtn.Text = "Spy Interno: OFF"
-            spyInternalBtn.BackgroundColor3 = Theme.chip
-        end
-    end)
-
-    local c2 = Card(page, "RESULTADO", 0, 136, 520, 136)
-    spyResultBox = New("TextBox", {
-        Size = UDim2.new(1, -24, 0, 90), Position = UDim2.new(0, 12, 0, 30),
-        BackgroundColor3 = Theme.panel2, BorderSizePixel = 0,
-        Text = "", TextEditable = false, TextColor3 = Theme.text,
-        Font = Enum.Font.Code, TextSize = 11, TextWrapped = true, Parent = c2,
-    })
-    Corner(spyResultBox, 6)
-
-    Btn(c2, "Copiar Snippet", 12, 102, 120, Theme.accent, function()
-        local last = SpyLogs[1]
-        if last and Cap.setclipboard then
-            pcall(setclipboard, BuildHookSnippet(last))
-        end
-    end)
-    Btn(c2, "Salvar Snippet", 140, 102, 120, Theme.green, function()
-        local last = SpyLogs[1]
-        if last and Cap.writefile then
-            pcall(writefile, "spy_hook_snippet.lua", BuildHookSnippet(last))
-        end
-    end)
-
-    local c3 = Card(page, "LOG RECENTE", 0, 282, 520, 150)
-    spyLogBox = New("ScrollingFrame", {
-        Size = UDim2.new(1, -24, 0, 106), Position = UDim2.new(0, 12, 0, 30),
-        BackgroundColor3 = Color3.fromRGB(15, 15, 18), BorderSizePixel = 0,
-        ScrollBarThickness = 3, CanvasSize = UDim2.new(0, 0, 0, 0),
-        AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = c3,
-    })
-    Corner(spyLogBox, 6)
-    New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder, Parent = spyLogBox })
-end)
 
 local function ShowSpyInfo(info)
     if not spyResultBox or not info then return end
@@ -786,12 +725,10 @@ local function ShowSpyInfo(info)
         "Remote: " .. tostring(info.remoteName or "?"),
         "Direcao: " .. tostring(info.direction),
     }
-    if info.argsStr then table.insert(lines, "Args: " .. tostring(info.argsStr):sub(1, 140)) end
+    if info.argsStr then table.insert(lines, "Args: " .. tostring(info.argsStr):sub(1, 130)) end
     if #info.summary > 0 then
         table.insert(lines, "Campos:")
-        for i = 1, math.min(#info.summary, 5) do
-            table.insert(lines, "  " .. info.summary[i])
-        end
+        for i = 1, math.min(#info.summary, 4) do table.insert(lines, "  " .. info.summary[i]) end
     end
     spyResultBox.Text = table.concat(lines, "\n")
     if spyLogBox then
@@ -810,20 +747,94 @@ local function ShowSpyInfo(info)
     end
 end
 
+MakeTab("SPY READER", "spy", 3, function(page)
+    local c1 = Card(page, "VECTOR SPY ENTRADA", 0, 0, 510, 122)
+    spyRawBox = New("TextBox", {
+        Size = UDim2.new(1, -24, 0, 62), Position = UDim2.new(0, 12, 0, 28),
+        BackgroundColor3 = Theme.panel2, BorderSizePixel = 0,
+        Text = "", PlaceholderText = "Cole dump do Vector aqui...",
+        TextColor3 = Theme.text, PlaceholderColor3 = Theme.textMute,
+        Font = Enum.Font.Code, TextSize = 11, TextWrapped = true,
+        ClearTextOnFocus = false, Parent = c1,
+    })
+    Corner(spyRawBox, 6)
+
+    Btn(c1, "Ler Clipboard", 12, 96, 96, Theme.accent, function()
+        if Cap.getclipboard then
+            local ok, raw = pcall(getclipboard)
+            if ok and type(raw) == "string" then
+                spyRawBox.Text = raw
+                ShowSpyInfo(AddSpyLog(raw, "clipboard"))
+            end
+        end
+    end)
+    Btn(c1, "Ler spy.txt", 116, 96, 86, Theme.chip, function()
+        if Cap.readfile and Cap.isfile and isfile("spy.txt") then
+            local ok, raw = pcall(readfile, "spy.txt")
+            if ok and type(raw) == "string" then
+                spyRawBox.Text = raw
+                ShowSpyInfo(AddSpyLog(raw, "spy.txt"))
+            end
+        end
+    end)
+    Btn(c1, "Analisar", 210, 96, 80, Theme.green, function()
+        ShowSpyInfo(AddSpyLog(spyRawBox.Text, "manual"))
+    end)
+    spyInternalBtn = Btn(c1, "Spy Interno: OFF", 298, 96, 114, Theme.chip, function()
+        internalSpyOn = not internalSpyOn
+        if internalSpyOn then
+            StartInternalSpy()
+            spyInternalBtn.Text = "Spy Interno: ON"
+            spyInternalBtn.BackgroundColor3 = Theme.green
+        else
+            spyInternalBtn.Text = "Spy Interno: OFF"
+            spyInternalBtn.BackgroundColor3 = Theme.chip
+        end
+    end)
+
+    local c2 = Card(page, "RESULTADO", 0, 132, 510, 130)
+    spyResultBox = New("TextBox", {
+        Size = UDim2.new(1, -24, 0, 84), Position = UDim2.new(0, 12, 0, 28),
+        BackgroundColor3 = Theme.panel2, BorderSizePixel = 0,
+        Text = "", TextEditable = false, TextColor3 = Theme.text,
+        Font = Enum.Font.Code, TextSize = 11, TextWrapped = true, Parent = c2,
+    })
+    Corner(spyResultBox, 6)
+
+    Btn(c2, "Copiar Snippet", 12, 96, 110, Theme.accent, function()
+        local last = SpyLogs[1]
+        if last and Cap.setclipboard then pcall(setclipboard, BuildHookSnippet(last)) end
+    end)
+    Btn(c2, "Salvar Snippet", 130, 96, 110, Theme.green, function()
+        local last = SpyLogs[1]
+        if last and Cap.writefile then pcall(writefile, "spy_hook_snippet.lua", BuildHookSnippet(last)) end
+    end)
+
+    local c3 = Card(page, "LOG RECENTE", 0, 270, 510, 142)
+    spyLogBox = New("ScrollingFrame", {
+        Size = UDim2.new(1, -24, 0, 100), Position = UDim2.new(0, 12, 0, 28),
+        BackgroundColor3 = Color3.fromRGB(15, 15, 18), BorderSizePixel = 0,
+        ScrollBarThickness = 3, CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = c3,
+    })
+    Corner(spyLogBox, 6)
+    New("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder, Parent = spyLogBox })
+end)
+
 SelectTab("games")
 BuildGameList()
 
 -- ============================================================
--- FLOATING / HIDE / KILL
+-- BOTÃO FLUTUANTE (aparece quando Hub oculto manualmente)
 -- ============================================================
-local Floating = New("TextButton", {
-    Name = "ChinonFloating", Size = UDim2.new(0, 126, 0, 38),
+Floating = New("TextButton", {
+    Name = "ChinonFloating", Size = UDim2.new(0, 118, 0, 34),
     Position = UDim2.new(0, 420, 0, 40), BackgroundColor3 = Theme.bg,
     Text = "CHINON HUB", TextColor3 = Theme.accent,
-    Font = Enum.Font.GothamBlack, TextSize = 11,
+    Font = Enum.Font.GothamBlack, TextSize = 10,
     Visible = false, Active = true, Draggable = false, Parent = Gui,
 })
-Corner(Floating, 9); Stroke(Floating, Theme.accent, 1.5)
+Corner(Floating, 8); Stroke(Floating, Theme.accent, 1.5)
 
 local fDrag, fStart, fPos = false, nil, nil
 Floating.InputBegan:Connect(function(i)
@@ -843,22 +854,27 @@ UIS.InputChanged:Connect(function(i)
     end
 end)
 
-local hidden = false
-local SetHidden
-SetHidden = function(v)
-    hidden = v
-    Main.Visible = not v
-    Floating.Visible = v
-end
-MinBtn.MouseButton1Click:Connect(function() SetHidden(true) end)
-Floating.MouseButton1Click:Connect(function() SetHidden(false) end)
+MinBtn.MouseButton1Click:Connect(function() SetHubVisible(false) end)
+Floating.MouseButton1Click:Connect(function() SwitchToHub() end)
+
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.RightControl then
-        SetHidden(not hidden)
+        if Main.Visible then
+            if _G._ChinonTWW_SetVisible then
+                SwitchToGame()
+            else
+                SetHubVisible(false)
+            end
+        else
+            SwitchToHub()
+        end
     end
 end)
 
+-- ============================================================
+-- KILL HUB
+-- ============================================================
 local function KillHub()
     for name, _ in pairs(loadedScripts) do
         for _, e in ipairs(Registry) do
@@ -868,6 +884,9 @@ local function KillHub()
     loadedScripts = {}
     loadingInProgress = {}
     _G._ChinonMainHub = nil
+    _G._ChinonHub_SwitchToHub = nil
+    _G._ChinonHub_SwitchToGame = nil
+    _G._ChinonHub_SetVisible = nil
     _G._ChinonKill = {}
     pcall(function() Gui:Destroy() end)
     print("[CHINON HUB] Kill Hub executado.")
@@ -880,7 +899,9 @@ _G._ChinonMainHub = {
     RunScriptFor = RunScriptFor,
     BuildGameList = BuildGameList,
     KillHub = KillHub,
-    SetHidden = SetHidden,
+    SetHidden = SetHubVisible,
+    SwitchToHub = SwitchToHub,
+    SwitchToGame = SwitchToGame,
     GameInfo = GameInfo,
     loadedScripts = loadedScripts,
     SpyLogs = SpyLogs,
@@ -907,8 +928,7 @@ if CurrentEntry then
     local ok = RunScriptFor(CurrentEntry, true)
     BuildGameList()
     if ok then
-        SetHidden(true)
-        if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+        SwitchToGame()
     end
 else
     print("[CHINON HUB] Nenhum script registrado para PlaceID " .. tostring(GameInfo.placeId))
