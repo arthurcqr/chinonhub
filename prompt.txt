@@ -1,1 +1,20 @@
+Estou mantendo o CHINON HUB — um hub Roblox multi-game em Lua.
+Arquivos: main_hub.lua (loader/spy/UI) e scripts/the_wild_west.lua (overlay).
+Leia README.md para arquitetura.
 
+Comportamento esperado:
+- main_hub carrega scripts do Registry via HttpGet + loadstring
+- TWW expõe _G._ChinonKill[placeId] e _G._ChinonTWW_SetVisible
+- Exclusividade: Hub.SetVisible(true) chama TWW.SetVisible(false) e vice-versa
+- Aimbot usa cam.CFrame:Lerp, alpha = 1 - (smooth/10)*0.95
+- Scanners em pastas conhecidas (WORKSPACE_Entities.Players/Animals/NPC, WORKSPACE_Interactables.Mining.OreDeposits)
+- Role detection: plr.Team + atributos do rig + CollectionService tags
+
+Tarefa: <descreva aqui>
+
+Restrições:
+- Entregar arquivo completo, não diff
+- Não usar GetDescendants em Workspace
+- Não usar Instance.new com tabela de props como 2º argumento
+- Manter o padrão de UI (MakeCard/AddRowSwitch/AddRowSlider/AddCycleButton)
+- Manter a coexistência via _G._Chinon*
