@@ -1,7 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9.3 — overlay + módulos novos (Infinite Stamina, No Fall Damage,
--- Infinite Ammo, Instant Reload, No Recoil, No Spread, No Fire Rate Delay, Silent Aim, Aim Assist).
--- Offscreen ESP fix, bones/tracers, vendor vs AI, entity-colored fill, aimbot BindToRenderStep, NoRagdoll.
+-- CHINON HUB v9.4 — overlay + módulos + DIAG de NPC + isCombatNPC por comportamento.
+-- Aim bot filtra NPC parado (vendor/safe). Offscreen ESP fix, bones/tracers, entity-colored fill.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -53,7 +52,6 @@ local Config = {
     ESP_Distance     = true,
     NoRagdoll        = true,
 
-    -- Novos módulos (imagens 2 e 3)
     InfiniteStamina  = false,
     NoFallDamage     = false,
     InfiniteAmmo     = false,
@@ -232,9 +230,8 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- MÓDULOS EXTRAS (imagens 2 e 3)
+-- MÓDULOS EXTRAS
 -- ============================================================
--- Infinite Stamina
 task.spawn(function()
     while LP.Parent do
         task.wait(0.25)
@@ -254,21 +251,17 @@ task.spawn(function()
     end
 end)
 
--- No Fall Damage: monitora queda e restaura vida / desativa dano de queda
 task.spawn(function()
     while LP.Parent do
         task.wait(0.1)
         if Config.NoFallDamage then
             local char = LP.Character
             if char then
-                local hum = char:FindFirstChildOfClass("Humanoid")
-                if hum then
-                    local root = char:FindFirstChild("HumanoidRootPart")
-                    if root then
-                        local vel = root.AssemblyLinearVelocity
-                        if vel.Y < -60 then
-                            pcall(function() root.AssemblyLinearVelocity = Vector3.new(vel.X, -10, vel.Z) end)
-                        end
+                local root = char:FindFirstChild("HumanoidRootPart")
+                if root then
+                    local vel = root.AssemblyLinearVelocity
+                    if vel.Y < -60 then
+                        pcall(function() root.AssemblyLinearVelocity = Vector3.new(vel.X, -10, vel.Z) end)
                     end
                 end
             end
@@ -276,7 +269,6 @@ task.spawn(function()
     end
 end)
 
--- Weaponry: Infinite Ammo / Instant Reload / No Recoil / No Spread / No Fire Rate Delay
 task.spawn(function()
     while LP.Parent do
         task.wait(0.15)
@@ -328,7 +320,6 @@ task.spawn(function()
     end
 end)
 
--- Aiming: Silent Aim / Aim Assist (usa o mesmo alvo do aimbot, mas sem mover a câmera)
 local function IsVisible(targetPos, rig)
     local cam = Workspace.CurrentCamera
     if not cam then return false end
@@ -344,6 +335,15 @@ local function IsVisible(targetPos, rig)
     if not hit then return true end
     if rig and hit.Instance:IsDescendantOf(rig) then return true end
     return false
+end
+
+local function ScreenPos(worldPos)
+    local cam = Workspace.CurrentCamera
+    if not cam then return Vector2.new(0, 0), false, 0 end
+    local v, onScreen = cam:WorldToViewportPoint(worldPos)
+    local vp = cam.ViewportSize
+    local inBounds = v.Z > 0 and v.X >= 0 and v.X <= vp.X and v.Y >= 0 and v.Y <= vp.Y
+    return Vector2.new(v.X, v.Y), onScreen and inBounds, v.Z
 end
 
 local function FindNearestTarget(maxDist)
@@ -378,22 +378,10 @@ local function FindNearestTarget(maxDist)
     return best, bestPart
 end
 
--- (ScreenPos definido abaixo antes do uso real; declaramos aqui para o Silent Aim)
-local function ScreenPos(worldPos)
-    local cam = Workspace.CurrentCamera
-    if not cam then return Vector2.new(0, 0), false, 0 end
-    local v, onScreen = cam:WorldToViewportPoint(worldPos)
-    local vp = cam.ViewportSize
-    local inBounds = v.Z > 0 and v.X >= 0 and v.X <= vp.X and v.Y >= 0 and v.Y <= vp.Y
-    return Vector2.new(v.X, v.Y), onScreen and inBounds, v.Z
-end
-
--- Silent Aim: hook no mouse hit (approximação via namecall de ferramentas/remotes)
 task.spawn(function()
     while LP.Parent do
         task.wait(0.1)
         if Config.SilentAim then
-            -- silent aim é aplicado no disparo; mantemos um hook de mira via camera look sem alterar a UI
             local _, part = FindNearestTarget(Config.AimbotMaxDist)
             if part and part:IsA("BasePart") then
                 local cam = Workspace.CurrentCamera
@@ -407,7 +395,6 @@ task.spawn(function()
     end
 end)
 
--- Aim Assist: suaviza a câmera em direção ao alvo mais próximo quando atirando
 task.spawn(function()
     while LP.Parent do
         task.wait(0.05)
@@ -535,7 +522,7 @@ local function RemoveHighlight(model)
 end
 
 -- ============================================================
--- SCANNERS
+-- SCANNERS + COMBAT NPC DETECTION
 -- ============================================================
 local PlayerModelCache = {}
 local AnimalCache      = {}
@@ -593,23 +580,29 @@ local function hasVendorPrompt(model)
     return rec(model, 0)
 end
 
-local function isNPCAI(model)
+local lastNPCPos = {}
+local lastNPCCombat = {}
+
+local function isCombatNPC(model, hum)
     if hasVendorPrompt(model) then return false end
-    if model:GetAttribute("IsAI") == true or model:GetAttribute("IsEnemy") == true or model:GetAttribute("Hostile") == true then
-        return true
+    for _, c in ipairs(model:GetChildren()) do
+        if c:IsA("Tool") then return true end
     end
-    local ln = string.lower(model.Name)
-    for _, kw in ipairs(NPC_AI_KEYWORDS) do
-        if ln:find(kw, 1, true) then return true end
+    local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
+    if not root then return false end
+    local pos = root.Position
+    local last = lastNPCPos[model]
+    lastNPCPos[model] = pos
+    local moving = last and (pos - last).Magnitude > 0.5
+    if moving then return true end
+    if model:GetAttribute("IsAI") == true or model:GetAttribute("Hostile") == true or model:GetAttribute("IsEnemy") == true then
+        return true
     end
     for _, tag in ipairs(CS:GetTags(model)) do
         local lt = string.lower(tag)
-        for _, kw in ipairs(NPC_AI_KEYWORDS) do
-            if lt:find(kw, 1, true) then return true end
+        if lt:find("bandit") or lt:find("outlaw") or lt:find("lawman") or lt:find("military") or lt:find("guard") then
+            return true
         end
-    end
-    for _, c in ipairs(model:GetChildren()) do
-        if c:IsA("Tool") then return true end
     end
     return false
 end
@@ -654,10 +647,11 @@ local function scanNPCs()
         if not hum then return end
         if Players:FindFirstChild(model.Name) then return end
         local vendor = hasVendorPrompt(model)
+        local combat = (not vendor) and isCombatNPC(model, hum)
         NPCCache[model] = {
             hp = hum.Health, maxHp = hum.MaxHealth or 0,
             name = model.Name,
-            isAI = (not vendor) and isNPCAI(model),
+            isAI = combat,
             vendor = vendor,
         }
     end
@@ -817,13 +811,83 @@ end
 
 task.spawn(function() while LP.Parent do pcall(scanPlayers); task.wait(0.6) end end)
 task.spawn(function() while LP.Parent do pcall(scanAnimals); task.wait(1.5) end end)
-task.spawn(function() while LP.Parent do pcall(scanNPCs); task.wait(1.5) end end)
+task.spawn(function() while LP.Parent do pcall(scanNPCs); task.wait(1.0) end end)
 task.spawn(function() while LP.Parent do pcall(scanOres); task.wait(Config.OreRefreshRate) end end)
 task.spawn(function() while LP.Parent do pcall(scanDropped); task.wait(1.5) end end)
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- AIMBOT
+-- DIAGNÓSTICO DE NPC
+-- ============================================================
+local function DiagnoseNPCs()
+    local lines = {}
+    table.insert(lines, "=== CHINON NPC DIAG ===")
+    table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
+    table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
+
+    local roots = {}
+    local function addRoot(name, inst)
+        if inst then table.insert(roots, { name = name, inst = inst }) end
+    end
+    addRoot("WORKSPACE_Entities.NPCs", Entities and Entities:FindFirstChild("NPCs"))
+    addRoot("WORKSPACE_Entities.InactiveNPCs", Entities and Entities:FindFirstChild("InactiveNPCs"))
+    addRoot("WORKSPACE_Entities.Actors", Entities and Entities:FindFirstChild("Actors"))
+    addRoot("Workspace.NPCs", Workspace:FindFirstChild("NPCs"))
+    addRoot("Workspace.Actors", Workspace:FindFirstChild("Actors"))
+
+    local seen = {}
+    local function inspect(model, parentName)
+        if not model or not model:IsA("Model") or seen[model] then return end
+        seen[model] = true
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
+        local hasTool = false
+        for _, c in ipairs(model:GetChildren()) do if c:IsA("Tool") then hasTool = true; break end end
+        local prompt = hasVendorPrompt(model)
+        local moving = false
+        if root then
+            local pos = root.Position
+            local last = lastNPCPos[model]
+            lastNPCPos[model] = pos
+            if last and (pos - last).Magnitude > 0.5 then moving = true end
+        end
+        local attrs = {}
+        for k, v in pairs(model:GetAttributes()) do
+            if type(v) ~= "table" and type(v) ~= "Instance" then
+                table.insert(attrs, tostring(k) .. "=" .. tostring(v))
+            end
+        end
+        local tags = CS:GetTags(model)
+        local team = "nil"
+        local plr = Players:FindFirstChild(model.Name)
+        if plr and plr.Team then team = plr.Team.Name end
+        table.insert(lines, string.format(
+            "[%s] %s | hum=%s tool=%s prompt=%s moving=%s team=%s | attrs={%s} | tags={%s} | parent=%s",
+            parentName, model.Name,
+            tostring(hum ~= nil), tostring(hasTool), tostring(prompt), tostring(moving),
+            team, table.concat(attrs, ","), table.concat(tags, ","),
+            model.Parent and model.Parent:GetFullName() or "nil"
+        ))
+    end
+
+    for _, r in ipairs(roots) do
+        if r.inst then
+            scanTree(r.inst, 2, function(c)
+                if c:IsA("Model") then inspect(c, r.name) end
+            end)
+        end
+    end
+    for _, c in ipairs(Workspace:GetChildren()) do
+        if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+            inspect(c, "Workspace")
+        end
+    end
+
+    return table.concat(lines, "\n")
+end
+
+-- ============================================================
+-- AIMBOT (filtra NPC parado/vendor)
 -- ============================================================
 local function isAimbotKeyDown()
     if Config.AimbotKey == "MouseButton2" then
@@ -874,7 +938,9 @@ local function FindAimTarget()
     end
     if Config.AimbotNPC then
         for npc, info in pairs(NPCCache) do
-            if npc.Parent and info.hp > 0 then consider(npc) end
+            if npc.Parent and info.hp > 0 and info.isAI then
+                consider(npc)
+            end
         end
     end
     return best, bestPart
@@ -1526,8 +1592,8 @@ Gui.Parent = playerGui
 
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 780, 0, 540)
-Main.Position = UDim2.new(0.5, -390, 0.5, -270)
+Main.Size = UDim2.new(0, 780, 0, 560)
+Main.Position = UDim2.new(0.5, -390, 0.5, -280)
 Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
 Main.BorderSizePixel = 0
 Main.Active = true
@@ -1581,7 +1647,7 @@ Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamB
 
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.new(0, 320, 0, 14); SubTitle.Position = UDim2.new(0.5, -160, 0, 33)
-SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.3"
+SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.4"
 SubTitle.TextColor3 = Color3.fromRGB(180, 50, 58); SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
 
 local HubBtn = Instance.new("TextButton")
@@ -1614,6 +1680,7 @@ local Tabs = {
     { key = "ESP",    label = "Visual / ESP" },
     { key = "MUNDO",  label = "Mundo" },
     { key = "MODS",   label = "Player / Combat" },
+    { key = "DIAG",   label = "Diag NPC" },
     { key = "COR",    label = "Cor / RGB" },
     { key = "CONFIG", label = "Config" },
 }
@@ -1906,7 +1973,7 @@ AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v)
 AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
 AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
 
--- PAGINA MODS (Player / Combat — imagens 2 e 3)
+-- PAGINA MODS
 local modsPage = Pages["MODS"]
 local modsTitle = Instance.new("TextLabel")
 modsTitle.Size = UDim2.new(1, -24, 0, 28); modsTitle.Position = UDim2.new(0, 12, 0, 4)
@@ -1929,6 +1996,52 @@ AddRowSwitch(cM2, "No Fire Rate Delay", "", 148, Config.NoFireRateDelay, functio
 local cM3 = MakeCard(modsPage, "Combat · Aiming", 0, 240, 288, 140)
 AddRowSwitch(cM3, "Silent Aim", "Sem mover a camera", 28, Config.SilentAim, function(v) Config.SilentAim = v end)
 AddRowSwitch(cM3, "Aim Assist", "Suaviza mira no alvo", 64, Config.AimAssist, function(v) Config.AimAssist = v end)
+
+-- PAGINA DIAG
+local diagPage = Pages["DIAG"]
+local diagTitle = Instance.new("TextLabel")
+diagTitle.Size = UDim2.new(1, -24, 0, 28); diagTitle.Position = UDim2.new(0, 12, 0, 4)
+diagTitle.BackgroundTransparency = 1; diagTitle.Text = "DIAGNOSTICO NPC"
+diagTitle.TextColor3 = Color3.fromRGB(245, 85, 95); diagTitle.Font = Enum.Font.GothamBlack; diagTitle.TextSize = 20
+diagTitle.TextXAlignment = Enum.TextXAlignment.Left; diagTitle.Parent = diagPage
+
+local diagBox = Instance.new("TextBox")
+diagBox.Size = UDim2.new(1, -24, 0, 360); diagBox.Position = UDim2.new(0, 12, 0, 40)
+diagBox.BackgroundColor3 = Color3.fromRGB(18, 18, 22); diagBox.TextColor3 = Color3.fromRGB(235, 235, 240)
+diagBox.Font = Enum.Font.Code; diagBox.TextSize = 10; diagBox.TextWrapped = true
+diagBox.Text = "Clique em 'Escanear' para gerar o diagnostico."
+diagBox.Parent = diagPage
+Instance.new("UICorner", diagBox).CornerRadius = UDim.new(0, 6)
+
+local diagScan = Instance.new("TextButton")
+diagScan.Size = UDim2.new(0, 120, 0, 30); diagScan.Position = UDim2.new(0, 12, 0, 412)
+diagScan.BackgroundColor3 = Color3.fromRGB(45, 180, 100); diagScan.Text = "Escanear"
+diagScan.TextColor3 = Color3.fromRGB(255, 255, 255); diagScan.Font = Enum.Font.GothamBold; diagScan.TextSize = 11
+diagScan.AutoButtonColor = false; diagScan.Parent = diagPage
+Instance.new("UICorner", diagScan).CornerRadius = UDim.new(0, 6)
+
+local diagCopy = Instance.new("TextButton")
+diagCopy.Size = UDim2.new(0, 120, 0, 30); diagCopy.Position = UDim2.new(0, 140, 0, 412)
+diagCopy.BackgroundColor3 = Color3.fromRGB(50, 115, 185); diagCopy.Text = "Copiar"
+diagCopy.TextColor3 = Color3.fromRGB(255, 255, 255); diagCopy.Font = Enum.Font.GothamBold; diagCopy.TextSize = 11
+diagCopy.AutoButtonColor = false; diagCopy.Parent = diagPage
+Instance.new("UICorner", diagCopy).CornerRadius = UDim.new(0, 6)
+
+local diagLast = ""
+diagScan.MouseButton1Click:Connect(function()
+    task.spawn(function()
+        task.wait(0.3)
+        diagLast = DiagnoseNPCs()
+        diagBox.Text = diagLast
+        print(diagLast)
+    end)
+end)
+diagCopy.MouseButton1Click:Connect(function()
+    if #diagLast > 0 and type(setclipboard) == "function" then
+        pcall(setclipboard, diagLast)
+        print("[CHINON HUB] Diagnostico copiado para o clipboard.")
+    end
+end)
 
 -- PAGINA COR
 local colorPage = Pages["COR"]
@@ -2253,4 +2366,4 @@ _G._ChinonKill[PLACE_ID] = function()
 end
 
 SetTWWVisible(true)
-print("[CHINON HUB] TWW v9.3 carregado. RightControl alterna TWW <-> Hub.")
+print("[CHINON HUB] TWW v9.4 carregado. RightControl alterna TWW <-> Hub.")
