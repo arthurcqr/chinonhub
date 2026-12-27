@@ -1,24 +1,23 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores
--- CHINON HUB v9.2 — Loader multi-game + Spy Reader + exclusividade Hub <-> Jogo + keybind + toggle flutuante.
+-- CHINON HUB v9.3 — Loader: carregar/descarregar, exclusividade total, Kill Hub completo,
+-- toggle flutuante + F1, Spy interno. Não roda nenhum script de jogo antes do usuário selecionar.
 --
--- ===== README (atualizado junto com o codigo) =====
--- Arquitetura:
---   main_hub.lua        -> loader, registry de jogos, spy reader, UI do hub, keybind/toggle
---   scripts/<game>.lua  -> overlay do jogo; registra _G._ChinonKill[placeId] e _G._Chinon<Game>_SetVisible
--- Coexistencia via _G:
---   _G._ChinonKill[placeId]           = funcao de limpeza do script do jogo
---   _G._ChinonHub_SetVisible(bool)    = mostra/esconde o hub
---   _G._ChinonHub_SwitchToHub()       = abre o hub (esconde TWW)
---   _G._ChinonTWW_SetVisible(bool)    = mostra/esconde o overlay do TWW
---   _G._ChinonTWW_OpenMenu()          = abre o menu do TWW
--- Exclusividade: Hub.SetVisible(true) chama TWW.SetVisible(false) e vice-versa.
--- Keybinds: F1 alterna o Hub; RightControl alterna TWW <-> Hub (lado do TWW).
--- Toggle flutuante: botao com logo "C" aparece quando o Hub esta escondido; clicar abre o Hub.
--- Aimbot (TWW): cam.CFrame:Lerp em BindToRenderStep (Camera+1), alpha = 1 - (smooth/10)*0.95.
--- Scanners (TWW): WORKSPACE_Entities.{Players,Animals,NPC}, WORKSPACE_Interactables.Mining.OreDeposits,
---   itens dropados por containers + filhos diretos do Workspace com ProximityPrompt (recursao limitada, sem GetDescendants).
--- Role detection: plr.Team + atributos do rig + CollectionService tags.
--- ===================================================
+-- ===== README =====
+-- Fluxo:
+--   1) Hub abre e NÃO executa script de jogo automaticamente.
+--   2) "Carregar" baixa, compila e executa apenas o script clicado.
+--   3) Ao carregar TWW, hub esconde e chama _G._ChinonTWW_OpenMenu() se existir.
+--   4) "Descarregar" chama _G._ChinonKill[placeId] do script e limpa o registro.
+--   5) "KILL HUB" chama o kill de TODOS os scripts carregados, remove UI, unbind e destrói tudo.
+-- Exclusividade:
+--   Hub.SetVisible(true)  -> TWW.SetVisible(false)
+--   TWW.SetVisible(true)  -> Hub.SetVisible(false)
+-- Keybinds:
+--   F1          = alterna Hub
+--   RightControl= alterna TWW <-> Hub (lado TWW)
+-- Toggle flutuante:
+--   Botão "C" aparece quando Hub está escondido; clicar abre o Hub.
+-- ==================================
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -66,7 +65,7 @@ local Registry = {
     {
         placeId = 2317712696,
         name    = "The Wild West",
-        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR · BONES · TRACERS · NORAGDOLL",
+        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR · BONES · TRACERS · NORAGDOLL · WEAPONRY",
         url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
         fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
     },
@@ -79,18 +78,15 @@ local Registry = {
     },
 }
 
-local function FindPrimaryEntry(pid)
+local loadedScripts = {}
+local loadingInProgress = {}
+
+local function FindEntryByName(name)
     for _, e in ipairs(Registry) do
-        if e.placeId == pid and not string.find(e.name, "TEST", 1, true) then
-            return e
-        end
+        if e.name == name then return e end
     end
     return nil
 end
-local CurrentEntry = FindPrimaryEntry(GameInfo.placeId)
-
-local loadedScripts = {}
-local loadingInProgress = {}
 
 local function FetchSource(url)
     local ok, body = pcall(function() return game:HttpGet(url, true) end)
@@ -113,11 +109,18 @@ local function Compile(body, name)
     return nil, "loadstring indisponivel"
 end
 
-local function KillEntry(entry)
+local function KillEntry(entry, silent)
+    if not entry then return false end
+    local okKill = false
     if _G._ChinonKill and type(_G._ChinonKill[entry.placeId]) == "function" then
-        pcall(_G._ChinonKill[entry.placeId])
+        local ok, err = pcall(_G._ChinonKill[entry.placeId])
+        okKill = ok
+        if not ok and not silent then print("[CHINON HUB] Kill erro (" .. entry.name .. "): " .. tostring(err)) end
     end
     loadedScripts[entry.name] = nil
+    loadingInProgress[entry.name] = nil
+    if not silent then print("[CHINON HUB] Descarregado: " .. entry.name .. (okKill and "" or " (sem hook de kill)")) end
+    return true
 end
 
 local function RunScriptFor(entry, silent)
@@ -151,7 +154,7 @@ local function RunScriptFor(entry, silent)
         return false, rerr
     end
 
-    loadedScripts[entry.name] = { fn = fn, body = body }
+    loadedScripts[entry.name] = { fn = fn, body = body, entry = entry }
     print("[CHINON HUB] Carregado: " .. entry.name)
     return true
 end
@@ -262,32 +265,6 @@ local function ExtractRemoteInfo(raw)
     return info
 end
 
-local function BuildHookSnippet(info)
-    local lines = {}
-    table.insert(lines, "-- Snippet gerado pelo CHINON HUB SPY")
-    table.insert(lines, "-- Remote: " .. tostring(info.path or info.remoteName or "?"))
-    table.insert(lines, "-- Direcao: " .. tostring(info.direction))
-    if info.argsStr then
-        table.insert(lines, "-- Args: " .. info.argsStr:gsub("\n", " "))
-    end
-    table.insert(lines, "")
-    local rn = info.remoteName or "Remote"
-    table.insert(lines, 'local RS = game:GetService("ReplicatedStorage")')
-    table.insert(lines, 'local remote = RS:WaitForChild("' .. rn .. '")')
-    if info.direction == "OnClientEvent" then
-        table.insert(lines, "remote.OnClientEvent:Connect(function(...)")
-        table.insert(lines, '    print("[SPY]", "' .. rn .. '", ...)')
-        table.insert(lines, "end)")
-    elseif info.direction == "FireServer" then
-        table.insert(lines, "remote:FireServer(" .. (info.argsStr or "...") .. ")")
-    elseif info.direction == "InvokeServer" then
-        table.insert(lines, "local res = remote:InvokeServer(" .. (info.argsStr or "...") .. ")")
-    else
-        table.insert(lines, "-- Direcao nao reconhecida.")
-    end
-    return table.concat(lines, "\n")
-end
-
 local function AddSpyLog(raw, source)
     local info = ExtractRemoteInfo(raw)
     info.source = source or "manual"
@@ -338,7 +315,6 @@ Gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 Gui.DisplayOrder = 70
 Gui.Parent = playerGui
 
--- MAIN FRAME
 local Main = Instance.new("Frame")
 Main.Name = "Main"
 Main.Size = UDim2.new(0, 760, 0, 500)
@@ -415,7 +391,7 @@ Sidebar.Size = UDim2.new(0, 156, 1, -56); Sidebar.Position = UDim2.new(0, 0, 0, 
 Sidebar.BackgroundColor3 = Color3.fromRGB(14, 14, 17); Sidebar.BorderSizePixel = 0; Sidebar.Parent = Main
 
 local Tabs = {
-    { key = "JOGOS", label = "Jogos" },
+    { key = "JOGOS", label = "Jogo segundos" },
     { key = "SPY",   label = "Spy Reader" },
     { key = "CONFIG", label = "Config" },
 }
@@ -504,9 +480,13 @@ for i, entry in ipairs(Registry) do
     Instance.new("UICorner", loadBtn).CornerRadius = UDim.new(0, 6)
     loadBtn.MouseButton1Click:Connect(function()
         local ok, err = RunScriptFor(entry, false)
-        if ok and entry.placeId == game.PlaceId then
+        if ok then
             SetHubVisible(false)
-            if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+            if entry.placeId == game.PlaceId then
+                if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+            end
+        else
+            print("[CHINON HUB] Falha ao carregar " .. entry.name .. ": " .. tostring(err))
         end
     end)
 
@@ -516,7 +496,9 @@ for i, entry in ipairs(Registry) do
     unloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255); unloadBtn.Font = Enum.Font.GothamBold; unloadBtn.TextSize = 11
     unloadBtn.AutoButtonColor = false; unloadBtn.Parent = card
     Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 6)
-    unloadBtn.MouseButton1Click:Connect(function() KillEntry(entry) end)
+    unloadBtn.MouseButton1Click:Connect(function()
+        KillEntry(entry, false)
+    end)
 
     cardY = cardY + 122
 end
@@ -603,10 +585,30 @@ killBtn.TextColor3 = Color3.fromRGB(255, 255, 255); killBtn.Font = Enum.Font.Got
 killBtn.AutoButtonColor = false; killBtn.Parent = cKill
 Instance.new("UICorner", killBtn).CornerRadius = UDim.new(0, 7)
 killBtn.MouseButton1Click:Connect(function()
-    if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then pcall(_G._ChinonKill[game.PlaceId]) end
+    -- kill all loaded game scripts first
+    for name, _ in pairs(loadedScripts) do
+        local e = FindEntryByName(name)
+        if e then KillEntry(e, true) end
+    end
+    -- also clear any _G._ChinonKill current place
+    if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then
+        pcall(_G._ChinonKill[game.PlaceId])
+    end
+    -- close spy hook
+    if internalSpyHook then
+        internalSpyOn = false
+        pcall(function() hookmetamethod(game, "__namecall", internalSpyHook) end)
+        internalSpyHook = nil
+    end
+    -- destroy UI + disconnect
+    pcall(function() Gui:Destroy() end)
+    _G._ChinonHub_SetVisible = nil
+    _G._ChinonHub_SwitchToHub = nil
+    _G._ChinonHub_OpenMenu = nil
+    print("[CHINON HUB] Hub encerrado por completo.")
 end)
 
--- FLOATING TOGGLE BUTTON (logo C)
+-- FLOATING TOGGLE BUTTON
 local ToggleBtn = Instance.new("TextButton")
 ToggleBtn.Name = "ChinonToggle"
 ToggleBtn.Size = UDim2.new(0, 40, 0, 40)
@@ -623,7 +625,6 @@ ToggleBtn.Parent = Gui
 Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 10)
 local strokeToggle = Instance.new("UIStroke"); strokeToggle.Color = Theme.accent; strokeToggle.Thickness = 1.5; strokeToggle.Parent = ToggleBtn
 
--- VISIBILITY + EXCLUSIVITY
 local hubVisible = true
 local function SetHubVisible(v)
     hubVisible = v
@@ -647,15 +648,10 @@ CloseBtn.MouseButton1Click:Connect(function() SetHubVisible(false) end)
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.F1 then
-        if hubVisible then
-            SetHubVisible(false)
-        else
-            SetHubVisible(true)
-        end
+        SetHubVisible(not hubVisible)
     end
 end)
 
--- REFRESH SPY PERIODICALLY
 task.spawn(function()
     while Gui.Parent do
         task.wait(1.0)
@@ -665,4 +661,4 @@ end)
 
 SelectTab("JOGOS")
 SetHubVisible(true)
-print("[CHINON HUB] v9.2 carregado. F1 alterna o Hub. Toggle flutuante 'C' ativo.")
+print("[CHINON HUB] v9.3 carregado. F1 alterna o Hub. Toggle 'C' ativo. Nenhum script de jogo roda sem clicar em Carregar.")
