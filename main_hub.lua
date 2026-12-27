@@ -3,35 +3,30 @@
 -- Roblox multi-game hub. Scripts carregados via HttpGet + loadstring.
 --
 -- Contratos:
---   _G._ChinonKill[placeId]          <- hub E script registram função de unload
---   _G._ChinonHub_SetVisible(b)      -> mostra/esconde painel do hub (só UI)
---   _G._ChinonHub_Exclusive()        -> devolve bool (exclusividade de painéis ligada?)
---   _G._ChinonTWW_SetVisible(b)      -> TWW expõe; hub chama para mostrar painel do TWW
---   _G._ChinonTWW_SetEnabled(b)      -> TWW expõe; controla ESP/aimbot (não painel)
---
--- INSTRUÇÃO DE USO:
---   1. Edite CONFIG.repo abaixo (ou defina getgenv().CHINON_REPO = "https://raw.githubusercontent.com/<user>/<repo>/<branch>" antes de executar o hub)
---   2. Os scripts ficam em: <repo>/scripts/the_wild_west.lua
---   3. O Registry usa `path` — nunca uma URL completa.
+--   _G._ChinonKillHub[placeId]           <- hub registra unload próprio
+--   _G._ChinonKill[placeId][key]         <- cada script registra seu unload
+--   _G._ChinonHub_SetVisible(b)          -> mostra/esconde painel do hub (só UI)
+--   _G._ChinonHub_Exclusive()            -> devolve bool (exclusividade de painéis)
+--   _G._ChinonTWW_SetVisible(b)          -> TWW expõe; hub chama para painel do TWW
+--   _G._ChinonTWW_SetEnabled(b)          -> TWW expõe; controla ESP/aimbot
+--   _G._ChinonTWW_GetState()             -> TWW expõe; estado p/ Spy Reader
+--   _G._ChinonTWW_GetEspObjects()        -> TWW expõe; contagem de ESP objetos
 
 local Players            = game:GetService("Players")
 local CoreGui            = game:GetService("CoreGui")
 local MarketplaceService = game:GetService("MarketplaceService")
+local Workspace          = game:GetService("Workspace")
 
 local PLACE_ID = game.PlaceId
 local HUB_NAME = "CHINON HUB"
 local HUB_SUB  = "LOADER · SPY · VELOCITY"
 
--- ============================================================
--- CONFIG — único lugar para trocar a base URL
--- ============================================================
 local CONFIG = {
     repo = getgenv().CHINON_REPO or "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main",
 }
 
 local REPO_FALLBACKS = {
-    -- "https://cdn.jsdelivr.net/gh/<user>/<repo>@<branch>",
-    -- "https://raw.githubusercontent.com/<user>/<repo>/<branch>",
+    "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main",
 }
 
 local Registry = {
@@ -49,9 +44,6 @@ local Registry = {
     },
 }
 
--- ============================================================
--- State
--- ============================================================
 local State = {
     loaded       = {},
     hubVisible   = true,
@@ -67,12 +59,10 @@ local State = {
     },
 }
 
--- kill table — hub e scripts coexistem aqui
-_G._ChinonKill = _G._ChinonKill or {}
+-- Kill tables — separados por dono, por placeId
+_G._ChinonKillHub = _G._ChinonKillHub or {}
+_G._ChinonKill    = _G._ChinonKill    or {}
 
--- ============================================================
--- Helpers
--- ============================================================
 local COL = {
     bg      = Color3.fromRGB(14, 14, 17),
     card    = Color3.fromRGB(22, 22, 26),
@@ -85,6 +75,7 @@ local COL = {
     red     = Color3.fromRGB(220, 70, 80),
     blue    = Color3.fromRGB(70, 140, 240),
     yellow  = Color3.fromRGB(240, 210, 90),
+    cyan    = Color3.fromRGB(80, 220, 220),
 }
 
 local function round(inst, r)
@@ -133,7 +124,7 @@ local function getGuiParent()
 end
 
 -- ============================================================
--- UI Components — padrão do hub
+-- UI Components
 -- ============================================================
 local UI = {}
 
@@ -406,11 +397,15 @@ local function fetchScript(path)
     return nil, lastErr
 end
 
--- Kill do hub (não sobrescreve kill de script; só registra se não houver)
+-- Kill por script: _G._ChinonKill[placeId][key]
+local function killSlot(placeId)
+    placeId = placeId or PLACE_ID
+    _G._ChinonKill[placeId] = _G._ChinonKill[placeId] or {}
+    return _G._ChinonKill[placeId]
+end
+
 local function registerHubKill(fn)
-    if _G._ChinonKill[PLACE_ID] == nil then
-        _G._ChinonKill[PLACE_ID] = fn
-    end
+    _G._ChinonKillHub[PLACE_ID] = fn
 end
 
 local function loadScript(key)
@@ -424,12 +419,13 @@ local function loadScript(key)
     local fn, perr = loadstring(body, "@" .. key)
     if not fn then return false, "parse: " .. tostring(perr) end
 
+    -- o script vai registrar _G._ChinonKill[placeId][key] = unload
     local ok, res = pcall(fn)
     if not ok then return false, "run: " .. tostring(res) end
 
     local api = (type(res) == "table") and res or {}
     local panel  = api.SetVisible or _G._ChinonTWW_SetVisible
-    local unload = api.Unload or _G._ChinonKill[PLACE_ID]
+    local unload = api.Unload or (killSlot()[key])
 
     if type(panel) ~= "function" then
         return false, "script sem SetVisible"
@@ -451,10 +447,11 @@ local function unloadScript(key)
     local entry = State.loaded[key]
     if not entry then return end
 
-    -- 1) kill registrado no _G pelo script (sobrevive a colisões de load)
-    local gkill = _G._ChinonKill[PLACE_ID]
-    if type(gkill) == "function" then
-        pcall(gkill)
+    -- 1) kill específico do script nesse placeId
+    local slot = killSlot()
+    local sk = slot[key]
+    if type(sk) == "function" then
+        pcall(sk)
     end
 
     -- 2) unload da api retornada
@@ -464,6 +461,7 @@ local function unloadScript(key)
         pcall(entry.unload)
     end
 
+    slot[key] = nil
     State.loaded[key] = nil
 end
 
@@ -611,6 +609,9 @@ local function buildScriptsTab(parent)
     return frame
 end
 
+-- ============================================================
+-- SPY READER — lê o estado real do TWW + loader
+-- ============================================================
 local function buildSpyTab(parent)
     local frame = Instance.new("Frame")
     frame.Size = UDim2.new(1, -24, 1, -70)
@@ -657,24 +658,67 @@ local function buildSpyTab(parent)
         local lines = {}
         local function add(s) lines[#lines + 1] = s end
 
+        add("== Session ==")
         add("PlaceId          : " .. PLACE_ID)
         add("PlaceVersion     : " .. tostring(game.PlaceVersion or "?"))
         add("JobId            : " .. tostring(game.JobId or "?"))
         add("CreatorId        : " .. tostring(game.CreatorId or "?"))
+        add("Players          : " .. #Players:GetPlayers())
+        add("Camera           : " .. tostring(Workspace.CurrentCamera ~= nil))
+        add("")
+
+        add("== Kill registry ==")
+        local hubKill = _G._ChinonKillHub and _G._ChinonKillHub[PLACE_ID]
+        add("  Hub kill         : " .. (type(hubKill) == "function" and "ok" or "nil"))
+        local slot = _G._ChinonKill and _G._ChinonKill[PLACE_ID]
+        if type(slot) == "table" then
+            local ks = {}
+            for k, v in pairs(slot) do
+                ks[#ks + 1] = k .. "=" .. (type(v) == "function" and "ok" or type(v))
+            end
+            table.sort(ks)
+            add("  Script kills     : " .. (#ks > 0 and table.concat(ks, ", ") or "(nenhum)"))
+        else
+            add("  Script kills     : (nenhum)")
+        end
         add("")
 
         add("== Loaded scripts ==")
         local loadedCount = 0
         for key, entry in pairs(State.loaded) do
             loadedCount = loadedCount + 1
-            add("  " .. key .. "  (panel: " .. (entry.panel and "ok" or "nil") .. ")")
+            local api = entry.api or {}
+            add(string.format("  %s  title=%s  SetVisible=%s  SetEnabled=%s  Unload=%s",
+                key,
+                tostring(entry.title),
+                type(entry.panel) == "function" and "ok" or "nil",
+                type(api.SetEnabled) == "function" and "ok" or "nil",
+                type(entry.unload) == "function" and "ok" or "nil"))
         end
         if loadedCount == 0 then add("  (nenhum)") end
         add("")
 
-        add("== Kill registry ==")
-        local hasKill = _G._ChinonKill and _G._ChinonKill[PLACE_ID]
-        add("  _G._ChinonKill[PLACE_ID] : " .. (type(hasKill) == "function" and "ok" or "nil"))
+        add("== TWW state ==")
+        if type(_G._ChinonTWW_GetState) == "function" then
+            local ok, st = pcall(_G._ChinonTWW_GetState)
+            if ok and type(st) == "table" then
+                add("  enabled          : " .. tostring(st.enabled))
+                add("  panelVisible     : " .. tostring(st.panelVisible))
+                local cfg = st.config or {}
+                add("  esp/boxes/tracers: " .. tostring(cfg.esp) .. " / " .. tostring(cfg.boxes) .. " / " .. tostring(cfg.tracers))
+                add("  names/health     : " .. tostring(cfg.names) .. " / " .. tostring(cfg.health))
+                add("  npc/animals/ores : " .. tostring(cfg.npc) .. " / " .. tostring(cfg.animals) .. " / " .. tostring(cfg.ores))
+                add("  aimbot           : " .. tostring(cfg.aimbot) .. "  smooth=" .. tostring(cfg.aimbotSmooth) .. "  part=" .. tostring(cfg.aimbotPart))
+            else
+                add("  GetState failed: " .. tostring(st))
+            end
+        else
+            add("  _G._ChinonTWW_GetState: nil (TWW não carregado)")
+        end
+        if type(_G._ChinonTWW_GetEspObjects) == "function" then
+            local ok, n = pcall(_G._ChinonTWW_GetEspObjects)
+            add("  esp objects      : " .. (ok and tostring(n) or "err"))
+        end
         add("")
 
         add("== Workspace scanner ==")
@@ -700,11 +744,6 @@ local function buildSpyTab(parent)
         else
             add("  WORKSPACE_Interactables: MISSING")
         end
-
-        add("")
-        add("== Runtime ==")
-        add("  Players: " .. #Players:GetPlayers())
-        add("  Camera : " .. tostring(Workspace.CurrentCamera ~= nil))
 
         txt.Text = table.concat(lines, "\n")
     end
@@ -801,7 +840,6 @@ local function buildHub()
     stroke(root, COL.line, 1)
     State.hubFrame = root
 
-    -- top bar
     local bar = Instance.new("Frame")
     bar.Size = UDim2.new(1, 0, 0, 56)
     bar.BackgroundTransparency = 1
@@ -866,7 +904,6 @@ local function buildHub()
     round(closeBtn, 6)
     closeBtn.MouseButton1Click:Connect(function() hubSetVisible(false) end)
 
-    -- sidebar
     local side = Instance.new("Frame")
     side.Size = UDim2.new(0, 170, 1, -56)
     side.Position = UDim2.new(0, 0, 0, 56)
@@ -897,7 +934,6 @@ local function buildHub()
     mkSide("spy",     "Spy Reader")
     mkSide("config",  "Config")
 
-    -- content
     local content = Instance.new("Frame")
     content.Size = UDim2.new(1, -170, 1, -56)
     content.Position = UDim2.new(0, 170, 0, 56)
@@ -909,7 +945,6 @@ local function buildHub()
     buildConfigTab(content)
     showTab("scripts")
 
-    -- floating "C" button
     local floatBtn = Instance.new("TextButton")
     floatBtn.Size = UDim2.new(0, 40, 0, 40)
     floatBtn.Position = UDim2.new(0, 12, 0, 12)
@@ -930,10 +965,9 @@ local function buildHub()
 end
 
 -- ============================================================
--- Hub unload (kill registrado)
+-- Hub unload
 -- ============================================================
 local function unloadHub()
-    -- derruba todos os scripts carregados
     for key, _ in pairs(State.loaded) do
         pcall(unloadScript, key)
     end
@@ -945,8 +979,8 @@ local function unloadHub()
     State.hubFrame = nil
     State.floatBtn = nil
 
-    if _G._ChinonKill[PLACE_ID] == unloadHub then
-        _G._ChinonKill[PLACE_ID] = nil
+    if _G._ChinonKillHub[PLACE_ID] == unloadHub then
+        _G._ChinonKillHub[PLACE_ID] = nil
     end
     if _G._ChinonHub_SetVisible == hubSetVisible then
         _G._ChinonHub_SetVisible = nil
@@ -962,11 +996,8 @@ end
 local function boot()
     buildHub()
     hubSetVisible(true)
-
-    -- registra kill do hub (só se ainda não há kill — script pode ter registrado antes)
     registerHubKill(unloadHub)
 
-    -- loop de refresh do spy
     task.spawn(function()
         while State.hubGui and State.hubGui.Parent do
             task.wait(math.max(0.5, State.config.spyRefresh or 2))
