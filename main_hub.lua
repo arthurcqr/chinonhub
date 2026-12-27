@@ -8,9 +8,14 @@
 --   _G._ChinonHub_Exclusive()        -> devolve bool (exclusividade de painéis ligada?)
 --   _G._ChinonTWW_SetVisible(b)      -> TWW expõe; hub chama para mostrar painel do TWW
 --   _G._ChinonTWW_SetEnabled(b)      -> TWW expõe; controla ESP/aimbot (não painel)
+--
+-- INSTRUÇÃO DE USO:
+--   1. Edite CONFIG.repo abaixo (ou defina getgenv().CHINON_REPO = "https://raw.githubusercontent.com/<user>/<repo>/<branch>" antes de executar o hub)
+--   2. Os scripts ficam em: <repo>/scripts/the_wild_west.lua
+--   3. O Registry usa `path` — nunca uma URL completa.
 
-local Players           = game:GetService("Players")
-local CoreGui           = game:GetService("CoreGui")
+local Players            = game:GetService("Players")
+local CoreGui            = game:GetService("CoreGui")
 local MarketplaceService = game:GetService("MarketplaceService")
 
 local PLACE_ID = game.PlaceId
@@ -18,10 +23,20 @@ local HUB_NAME = "CHINON HUB"
 local HUB_SUB  = "LOADER · SPY · VELOCITY"
 
 -- ============================================================
--- CONFIG — único lugar para trocar URL
+-- CONFIG — único lugar para trocar a base URL
 -- ============================================================
+-- Troque aqui pelo teu usuário/repo/branch reais no GitHub.
+-- Exemplo: "https://raw.githubusercontent.com/meuuser/chinon/main"
+-- Alternativa sem editar o arquivo: getgenv().CHINON_REPO = "https://..." antes de executar.
 local CONFIG = {
-    repo = "https://raw.githubusercontent.com/SEU_REPO/main", -- << troque aqui
+    repo = getgenv().CHINON_REPO or "https://github.com/arthurcqr/chinonhub/blob/main/main_hub.lua",
+}
+
+-- Base URLs de fallback: se o primeiro 404, tenta o próximo.
+-- Pode deixar vazio ({}), ou colocar seus mirrors (cdn, gitlab, etc.).
+local REPO_FALLBACKS = {
+    -- "https://cdn.jsdelivr.net/gh/<user>/<repo>@<branch>",
+    -- "https://raw.githubusercontent.com/<user>/<repo>/<branch>",
 }
 
 local Registry = {
@@ -43,24 +58,24 @@ local Registry = {
 -- State
 -- ============================================================
 local State = {
-    loaded     = {},
-    hubVisible = true,
-    tab        = "scripts",
-    hubFrame   = nil,
-    hubGui     = nil,
-    floatBtn   = nil,
+    loaded       = {},
+    hubVisible   = true,
+    tab          = "scripts",
+    hubFrame     = nil,
+    hubGui       = nil,
+    floatBtn     = nil,
     spyRefreshFn = nil,
-    config     = {
+    config = {
         exclusivePanels = true,
         spyRefresh      = 2,
-        openMode        = "Painel", -- "Painel" ou "Nada"
+        openMode        = "Painel",
     },
 }
 
 _G._ChinonKill = _G._ChinonKill or {}
 
 -- ============================================================
--- Helpers UI
+-- Helpers
 -- ============================================================
 local COL = {
     bg      = Color3.fromRGB(14, 14, 17),
@@ -112,8 +127,8 @@ end
 
 local function getGuiParent()
     local gui = Instance.new("ScreenGui")
-    gui.Name          = "ChinonHubGui"
-    gui.ResetOnSpawn  = false
+    gui.Name           = "ChinonHubGui"
+    gui.ResetOnSpawn   = false
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.IgnoreGuiInset = true
     local ok = pcall(function() gui.Parent = CoreGui end)
@@ -379,13 +394,29 @@ local function httpGet(url)
     return body
 end
 
+-- Tenta primeiro a base do CONFIG, depois os fallbacks; retorna primeira resposta válida.
+local function fetchScript(path)
+    local bases = { CONFIG.repo }
+    for _, b in ipairs(REPO_FALLBACKS) do bases[#bases + 1] = b end
+
+    local lastErr = "sem base URL configurada"
+    for _, base in ipairs(bases) do
+        if type(base) == "string" and base:find("https://") and not base:find("SEU_REPO") then
+            local url = base .. "/" .. path
+            local body, err = httpGet(url)
+            if body then return body, url end
+            lastErr = tostring(err) .. " @ " .. url
+        end
+    end
+    return nil, lastErr
+end
+
 local function loadScript(key)
     local cfg = Registry[key]
     if not cfg then return false, "unknown key" end
     if State.loaded[key] then return true end
 
-    local url = CONFIG.repo .. "/" .. cfg.path
-    local body, err = httpGet(url)
+    local body, err = fetchScript(cfg.path)
     if not body then return false, "http: " .. tostring(err) end
 
     local fn, perr = loadstring(body, "@" .. key)
@@ -543,7 +574,6 @@ local function buildScriptsTab(parent)
     sub.TextSize = 10
     sub.Parent = frame
 
-    -- nome do jogo em async (GetProductInfo dá yield, não bloqueia boot)
     task.spawn(function()
         local ok, info = pcall(function() return MarketplaceService:GetProductInfo(PLACE_ID) end)
         if ok and info and info.Name then
@@ -890,7 +920,6 @@ local function boot()
     buildHub()
     hubSetVisible(true)
 
-    -- auto-refresh do spy
     task.spawn(function()
         while State.hubGui and State.hubGui.Parent do
             task.wait(math.max(0.5, State.config.spyRefresh or 2))
