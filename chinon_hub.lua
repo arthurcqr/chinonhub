@@ -1,6 +1,5 @@
 -- language: Lua, file: chinon_hub.lua, target: Roblox executores (Xeno, Velocity, Solara, Potassium, Wave, Delta, Arceus)
--- CHINON HUB v5.1 — arquivo completo, sintaxe Luau estrita (sem ternário ?:, sem new).
--- Boot banner, game detection, i18n PT/EN/ES, Velocity-safe hook, FS fallback, kill, save/load/autoload.
+-- CHINON HUB v6 — sintaxe Luau limpa, loop O(1), cache de alvo, UI throttled, i18n live.
 
 local Players    = game:GetService("Players")
 local RS         = game:GetService("ReplicatedStorage")
@@ -13,7 +12,7 @@ local MktSvc     = game:GetService("MarketplaceService")
 local LP = Players.LocalPlayer
 
 -- ============================================================
--- EXECUTOR
+-- EXECUTOR DETECTION
 -- ============================================================
 local function IdentifyExec()
     if type(identifyexecutor) == "function" then
@@ -67,8 +66,12 @@ end)
 local function PrintBanner(loaded, errMsg)
     local line = string.rep("=", 45)
     local status
-    if loaded then status = "Successfull" else status = "Error: " .. tostring(errMsg or "unknown") end
-    print(table.concat({
+    if loaded then
+        status = "Successfull"
+    else
+        status = "Error: " .. tostring(errMsg or "unknown")
+    end
+    local out = {
         "",
         line,
         "                           CHINON HUB",
@@ -81,7 +84,8 @@ local function PrintBanner(loaded, errMsg)
         "              Loaded:     " .. status,
         line,
         "",
-    }, "\n"))
+    }
+    print(table.concat(out, "\n"))
 end
 
 -- ============================================================
@@ -153,14 +157,17 @@ local I18N = {
         killed="killed.",
     },
 }
-local function T(k) return (I18N[Lang] or I18N.pt)[k] or k end
+local function T(k)
+    local t = I18N[Lang] or I18N.pt
+    return t[k] or k
+end
 
 -- ============================================================
 -- STATE + FS
 -- ============================================================
 local CONFIG_FILE   = "chinonhub_config.json"
 local AUTOLOAD_FILE = "chinonhub_autoload.json"
-local VERSION       = 5
+local VERSION       = 6
 
 local State = {
     damageMult=1.0, overrideAmt=nil, enabled=true,
@@ -173,10 +180,12 @@ local State = {
 }
 
 local function Serialize()
-    local d = { version=VERSION, damageMult=State.damageMult, overrideAmt=State.overrideAmt,
+    local d = {
+        version=VERSION, damageMult=State.damageMult, overrideAmt=State.overrideAmt,
         enabled=State.enabled, sliderMin=State.sliderMin, sliderMax=State.sliderMax,
         toggleMinEnabled=State.toggleMinEnabled, toggleKey=State.toggleKey,
-        toggleBtnPos=State.toggleBtnPos, lang=State.lang }
+        toggleBtnPos=State.toggleBtnPos, lang=State.lang,
+    }
     local ok, enc = pcall(HttpSvc.JSONEncode, HttpSvc, d)
     if ok then return enc end
     return nil
@@ -194,7 +203,10 @@ local function ApplyLoaded(data)
     if type(data.toggleBtnPos) == "table" then
         State.toggleBtnPos = { x=tonumber(data.toggleBtnPos.x) or 420, y=tonumber(data.toggleBtnPos.y) or 40 }
     end
-    if type(data.lang) == "string" and I18N[data.lang] then State.lang = data.lang; Lang = data.lang end
+    if type(data.lang) == "string" and I18N[data.lang] then
+        State.lang = data.lang
+        Lang = data.lang
+    end
     if _G._ChinonHub_SyncUI then _G._ChinonHub_SyncUI() end
     return true
 end
@@ -254,19 +266,28 @@ local function DelSave()
 end
 
 -- ============================================================
--- HOOK
+-- HOOK (fechado corretamente, sem ternário, sem bug de parênteses)
 -- ============================================================
 local CombatFx = RS:WaitForChild("Remotes"):WaitForChild("CombatFx")
-local connections, hookedFns = {}, {}
+local connections = {}
+local hookedFns = {}
 local hookMode = "passive"
 
 local function ProcessPayload(payload)
     if type(payload) ~= "table" or not State.enabled then return payload end
     local amount = tonumber(payload.amount) or 0
     local newAmount = State.overrideAmt or (amount * State.damageMult)
-    local entry = { sourceId=payload.sourceId, targetId=payload.targetId,
-        original=amount, applied=newAmount, skill=payload.skill, element=payload.element,
-        kind=payload.kind, crit=payload.crit, time=os.time() }
+    local entry = {
+        sourceId = payload.sourceId,
+        targetId = payload.targetId,
+        original = amount,
+        applied  = newAmount,
+        skill    = payload.skill,
+        element  = payload.element,
+        kind     = payload.kind,
+        crit     = payload.crit,
+        time     = os.time(),
+    }
     table.insert(State.history, 1, entry)
     if #State.history > 20 then table.remove(State.history) end
     State.lastTarget = entry
@@ -275,32 +296,43 @@ local function ProcessPayload(payload)
     return payload
 end
 
-local skipHooksignal = string.find(EXEC_LOW, "velocity") ~= nil
-if not skipHooksignal and Cap.hooksignal then
+local function TryHookSignal()
+    if not Cap.hooksignal then return false end
+    local skip = string.find(EXEC_LOW, "velocity") ~= nil
+    if skip then return false end
     local ok = pcall(function()
         hooksignal(CombatFx.OnClientEvent, function(...)
             local a = {...}
             for i = 1, #a do
-                if type(a[i]) == "table" and a[i].amount ~= nil then
-                    a[i] = ProcessPayload(a[i])
+                local v = a[i]
+                if type(v) == "table" and v.amount ~= nil then
+                    a[i] = ProcessPayload(v)
                 end
             end
             return unpack(a)
         end)
     end)
-    if ok then hookMode = "hooksignal" end
+    if ok then
+        hookMode = "hooksignal"
+        return true
+    end
+    return false
 end
 
-if hookMode == "passive" and Cap.getconnections and Cap.hookfunction then
-    pcall(function()
-        for _, c in ipairs(getconnections(CombatFx.OnClientEvent)) do
+local function TryHookFunction()
+    if not (Cap.getconnections and Cap.hookfunction) then return false end
+    local ok = pcall(function()
+        local conns = getconnections(CombatFx.OnClientEvent)
+        if type(conns) ~= "table" then return end
+        for _, c in ipairs(conns) do
             if c.Function then
                 local orig = c.Function
                 local wrapped = function(...)
                     local a = {...}
                     for i = 1, #a do
-                        if type(a[i]) == "table" and a[i].amount ~= nil then
-                            a[i] = ProcessPayload(a[i])
+                        local v = a[i]
+                        if type(v) == "table" and v.amount ~= nil then
+                            a[i] = ProcessPayload(v)
                         end
                     end
                     return orig(unpack(a))
@@ -311,7 +343,12 @@ if hookMode == "passive" and Cap.getconnections and Cap.hookfunction then
             end
         end
     end)
+    if ok and hookMode == "hookfunction" then return true end
+    return false
 end
+
+local hooked = TryHookSignal()
+if not hooked then hooked = TryHookFunction() end
 
 local recConn = CombatFx.OnClientEvent:Connect(function(payload)
     if type(payload) == "table" and payload.amount ~= nil and hookMode == "passive" then
@@ -375,6 +412,23 @@ New("UIListLayout", { Padding=UDim.new(0,4), SortOrder=Enum.SortOrder.LayoutOrde
 
 local Content = New("Frame", { Size=UDim2.new(1,-170,1,-64), Position=UDim2.new(0,170,0,64), BackgroundColor3=Theme.bg, BorderSizePixel=0, Parent=Main })
 local Pages = {}
+local currentTab = nil
+
+local function SelectTab(name)
+    for k, t in pairs(Pages) do
+        local isCur = (k == name)
+        t.page.Visible = isCur
+        t.bar.Visible = isCur
+        if isCur then
+            t.btn.BackgroundColor3 = Color3.fromRGB(38,26,28)
+            t.btn.TextColor3 = Theme.accent
+        else
+            t.btn.BackgroundColor3 = Theme.panel2
+            t.btn.TextColor3 = Theme.text
+        end
+    end
+    currentTab = name
+end
 
 local function MakeTab(name, order, builder)
     local btn = New("TextButton", { Size=UDim2.new(1,0,0,38), BackgroundColor3=Theme.panel2, Text="   "..name, TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.GothamBold, TextSize=13, AutoButtonColor=false, LayoutOrder=order, Parent=TabList })
@@ -384,20 +438,7 @@ local function MakeTab(name, order, builder)
     local page = New("Frame", { Size=UDim2.new(1,-28,1,-20), Position=UDim2.new(0,14,0,10), BackgroundTransparency=1, Visible=false, Parent=Content })
     builder(page)
     Pages[name] = { btn=btn, page=page, bar=bar }
-    btn.MouseButton1Click:Connect(function()
-        for k, t in pairs(Pages) do
-            local isCur = (k == name)
-            t.page.Visible = isCur
-            t.bar.Visible = isCur
-            if isCur then
-                t.btn.BackgroundColor3 = Color3.fromRGB(38,26,28)
-                t.btn.TextColor3 = Theme.accent
-            else
-                t.btn.BackgroundColor3 = Theme.panel2
-                t.btn.TextColor3 = Theme.text
-            end
-        end
-    end)
+    btn.MouseButton1Click:Connect(function() SelectTab(name) end)
     return btn
 end
 
@@ -425,11 +466,11 @@ local function Switch(parent, state, onChange)
     local on = state
     local btn = New("TextButton", { Size=UDim2.new(1,0,1,0), BackgroundTransparency=1, Text="", Parent=track })
     local function apply()
-        local col
-        if on then col = Theme.accent else col = Color3.fromRGB(60,60,68) end
+        local col = Color3.fromRGB(60,60,68)
+        if on then col = Theme.accent end
         TweenSvc:Create(track, TweenInfo.new(0.15), { BackgroundColor3 = col }):Play()
-        local kp
-        if on then kp = UDim2.new(0,21,0,2) else kp = UDim2.new(0,2,0,2) end
+        local kp = UDim2.new(0,2,0,2)
+        if on then kp = UDim2.new(0,21,0,2) end
         TweenSvc:Create(knob, TweenInfo.new(0.15), { Position = kp }):Play()
         if onChange then onChange(on) end
     end
@@ -488,15 +529,16 @@ local damageSliderRef, multBoxRef, toggleRef, ovBoxRef
 local minToggleSwitchRef, keyBindBtnRef, autoSwitchRef, histFrameRef
 local gameIdLbl, gameNameLbl, gameCreatorLbl
 local langBtns = {}
+local targetIdLbl, targetNameLbl, targetHpLbl
 
 -- ============================================================
 -- TAB COMBAT
 -- ============================================================
 MakeTab(T("tabs.combat"), 1, function(page)
     local c1 = Card(page, T("target"), 0, 96)
-    New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,34), BackgroundTransparency=1, Text=T("id")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1, Name="IdLbl" })
-    New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,52), BackgroundTransparency=1, Text=T("name")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1, Name="NameLbl" })
-    New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,70), BackgroundTransparency=1, Text=T("hp")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1, Name="HpLbl" })
+    targetIdLbl   = New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,34), BackgroundTransparency=1, Text=T("id")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1 })
+    targetNameLbl = New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,52), BackgroundTransparency=1, Text=T("name")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1 })
+    targetHpLbl   = New("TextLabel", { Size=UDim2.new(0,220,0,18), Position=UDim2.new(0,16,0,70), BackgroundTransparency=1, Text=T("hp")..": —", TextXAlignment=Enum.TextXAlignment.Left, TextColor3=Theme.text, Font=Enum.Font.Gotham, TextSize=13, Parent=c1 })
 
     local c2 = Card(page, T("dmg_ctrl"), 108, 190)
     local r1 = Row(c2, 34, 44)
@@ -523,7 +565,7 @@ MakeTab(T("tabs.combat"), 1, function(page)
     end)
 
     local c3 = Card(page, T("fixed_ov"), 310, 82)
-    ovBoxRef = New("TextBox", { Size=UDim2.new(1,-32,0,30), Position=UDim2.new(0,16,0,38), BackgroundColor3=Theme.chip, PlaceholderText=T("fixed_ov_ph"), Text=(State.overrideAmt and tostring(State.overrideAmt)) or "", TextColor3=Theme.text, PlaceholderColor3=Theme.textMute, Font=Enum.Font.Code, TextSize=12, ClearTextOnFocus=false, Parent=c3 })
+    ovBoxRef = New("TextBox", { Size=UDim2.new(1,-32,0,30), Position=UDim2.new(0,16,0,38), BackgroundColor3=Theme.chip, PlaceholderText=T("fixed_ov_ph"), Text="", TextColor3=Theme.text, PlaceholderColor3=Theme.textMute, Font=Enum.Font.Code, TextSize=12, ClearTextOnFocus=false, Parent=c3 })
     Corner(ovBoxRef,7)
     ovBoxRef.FocusLost:Connect(function()
         local v = tonumber(ovBoxRef.Text)
@@ -534,7 +576,9 @@ end)
 -- ============================================================
 -- TAB INTERFACE
 -- ============================================================
-local function GetKeyDisplay() return string.gsub(State.toggleKey, "Enum.KeyCode.", "") end
+local function GetKeyDisplay()
+    return string.gsub(State.toggleKey, "Enum.KeyCode.", "")
+end
 
 MakeTab(T("tabs.interface"), 2, function(page)
     local c1 = Card(page, T("toggle_sec"), 0, 170)
@@ -576,8 +620,8 @@ MakeTab(T("tabs.interface"), 2, function(page)
     local c3 = Card(page, T("lang_sec"), 290, 96)
     local langs = { {code="pt", label=T("lang_pt")}, {code="en", label=T("lang_en")}, {code="es", label=T("lang_es")} }
     for i, L in ipairs(langs) do
-        local col
-        if State.lang == L.code then col = Theme.accent else col = Theme.chip end
+        local col = Theme.chip
+        if State.lang == L.code then col = Theme.accent end
         local b = Btn(c3, L.label, 14 + (i-1)*110, 42, 100, col, function()
             State.lang = L.code
             Lang = L.code
@@ -617,7 +661,7 @@ MakeTab(T("tabs.history"), 4, function(page)
     New("UIListLayout", { Padding=UDim.new(0,4), SortOrder=Enum.SortOrder.LayoutOrder, Parent=histFrameRef })
 end)
 
-Pages[T("tabs.combat")].btn:MouseButton1Click:Fire()
+SelectTab(T("tabs.combat"))
 
 -- ============================================================
 -- FLOATING + HIDE/SHOW
@@ -653,45 +697,84 @@ UIS.InputBegan:Connect(function(input, gp)
 end)
 
 -- ============================================================
--- UPDATE UI
+-- TARGET CACHE (O(1) no loop)
 -- ============================================================
-local function UpdateTarget(entry)
-    local info = { id = entry.targetId, name = "???", hp = nil, maxHp = nil }
-    local ent = workspace:FindFirstChild(entry.targetId)
-    if not ent then
-        local ents = workspace:FindFirstChild("Entities")
-        if ents then ent = ents:FindFirstChild(entry.targetId) end
+local targetEntityCache = nil
+local targetIdCached = nil
+
+local function GetEntityRoots()
+    local list = { workspace }
+    local ents = workspace:FindFirstChild("Entities")
+    if ents then table.insert(list, ents) end
+    local chars = workspace:FindFirstChild("Characters")
+    if chars then table.insert(list, chars) end
+    local units = workspace:FindFirstChild("Units")
+    if units then table.insert(list, units) end
+    return list
+end
+
+local function ResolveEntity(id)
+    if not id then return nil end
+    if targetIdCached == id and targetEntityCache and targetEntityCache.Parent then
+        return targetEntityCache
     end
-    if ent then
-        local hum = ent:FindFirstChildOfClass("Humanoid")
-        info.name = ent:GetAttribute("DisplayName") or ent:GetAttribute("Name") or ent.Name
-        if hum then
-            info.hp = hum.Health
-            info.maxHp = hum.MaxHealth
-        else
-            info.hp = ent:GetAttribute("Health")
-            info.maxHp = ent:GetAttribute("MaxHealth")
+    local roots = GetEntityRoots()
+    for _, root in ipairs(roots) do
+        local found = root:FindFirstChild(id)
+        if found then
+            targetIdCached = id
+            targetEntityCache = found
+            return found
         end
     end
-    local c1 = Pages[T("tabs.combat")].page:FindFirstChild(T("target"), true)
-    if not c1 then return end
-    local idLbl = c1:FindFirstChild("IdLbl")
-    local nameLbl = c1:FindFirstChild("NameLbl")
-    local hpLbl = c1:FindFirstChild("HpLbl")
-    if idLbl then idLbl.Text = T("id")..": "..tostring(info.id or "—") end
-    if nameLbl then nameLbl.Text = T("name")..": "..tostring(info.name or "—") end
-    if hpLbl then
-        if info.hp then
-            hpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), info.hp, info.maxHp or 0)
+    targetIdCached = id
+    targetEntityCache = nil
+    return nil
+end
+
+-- ============================================================
+-- UPDATE UI (throttled por tempo, não por frame)
+-- ============================================================
+local lastHpRefresh = 0
+local HP_REFRESH_INTERVAL = 0.25
+
+local function UpdateTarget(entry)
+    local ent = ResolveEntity(entry.targetId)
+    local name = "???"
+    local hp, maxHp = nil, nil
+    if ent then
+        local hum = ent:FindFirstChildOfClass("Humanoid")
+        name = ent:GetAttribute("DisplayName") or ent:GetAttribute("Name") or ent.Name
+        if hum then
+            hp = hum.Health
+            maxHp = hum.MaxHealth
         else
-            hpLbl.Text = T("hp")..": —"
+            hp = ent:GetAttribute("Health")
+            maxHp = ent:GetAttribute("MaxHealth")
+        end
+    end
+    if targetIdLbl then targetIdLbl.Text = T("id")..": "..tostring(entry.targetId or "—") end
+    if targetNameLbl then targetNameLbl.Text = T("name")..": "..tostring(name) end
+    if targetHpLbl then
+        if hp then
+            targetHpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), hp, maxHp or 0)
+        else
+            targetHpLbl.Text = T("hp")..": —"
         end
     end
 end
 
 local function PushHistory(entry)
     if not histFrameRef then return end
-    New("TextLabel", { Size=UDim2.new(1,0,0,18), BackgroundTransparency=1, Text=string.format("[%s] %s → %s | %s | %s → %s", entry.skill or "?", tostring(entry.sourceId or "?"), tostring(entry.targetId or "?"), entry.element or "?", tostring(entry.original), tostring(entry.applied)), TextColor3=Theme.textDim, Font=Enum.Font.Code, TextSize=12, TextXAlignment=Enum.TextXAlignment.Left, Parent=histFrameRef })
+    local row = New("TextLabel", {
+        Size=UDim2.new(1,0,0,18), BackgroundTransparency=1,
+        Text=string.format("[%s] %s → %s | %s | %s → %s",
+            entry.skill or "?", tostring(entry.sourceId or "?"),
+            tostring(entry.targetId or "?"), entry.element or "?",
+            tostring(entry.original), tostring(entry.applied)),
+        TextColor3=Theme.textDim, Font=Enum.Font.Code, TextSize=12,
+        TextXAlignment=Enum.TextXAlignment.Left, Parent=histFrameRef,
+    })
     while #histFrameRef:GetChildren() > 21 do
         for _, c in ipairs(histFrameRef:GetChildren()) do
             if c:IsA("TextLabel") then
@@ -726,10 +809,14 @@ local killed = false
 local function Kill()
     if killed then return end
     killed = true
-    for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+    for _, c in ipairs(connections) do
+        pcall(function() c:Disconnect() end)
+    end
     connections = {}
     if Cap.restorefunction then
-        for _, fn in ipairs(hookedFns) do pcall(restorefunction, fn) end
+        for _, fn in ipairs(hookedFns) do
+            pcall(restorefunction, fn)
+        end
     end
     hookedFns = {}
     pcall(function() Gui:Destroy() end)
@@ -739,6 +826,8 @@ local function Kill()
     _G._ChinonHub_Runtime = nil
     State.history = {}
     State.lastTarget = nil
+    targetEntityCache = nil
+    targetIdCached = nil
     print("[CHINON HUB] " .. T("killed"))
 end
 
@@ -753,15 +842,16 @@ _G._ChinonHub_Runtime = {
 }
 
 -- ============================================================
--- LOOP + BOOT
+-- LOOP DE VIDA (O(1), só atualiza HP a cada 0.25s)
 -- ============================================================
 RunService.Heartbeat:Connect(function()
     if killed or not State.lastTarget then return end
-    local ent = workspace:FindFirstChild(State.lastTarget.targetId)
-    if not ent then
-        local ents = workspace:FindFirstChild("Entities")
-        if ents then ent = ents:FindFirstChild(State.lastTarget.targetId) end
-    end
+    local now = os.clock()
+    if now - lastHpRefresh < HP_REFRESH_INTERVAL then return end
+    lastHpRefresh = now
+
+    local id = State.lastTarget.targetId
+    local ent = ResolveEntity(id)
     if not ent then return end
     local hum = ent:FindFirstChildOfClass("Humanoid")
     local hp, maxHp
@@ -772,18 +862,21 @@ RunService.Heartbeat:Connect(function()
         hp = ent:GetAttribute("Health")
         maxHp = ent:GetAttribute("MaxHealth")
     end
-    if hp then
-        local c1 = Pages[T("tabs.combat")].page:FindFirstChild(T("target"), true)
-        local hpLbl = c1 and c1:FindFirstChild("HpLbl")
-        if hpLbl then
-            hpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), hp, maxHp or 0)
-        end
+    if hp and targetHpLbl then
+        targetHpLbl.Text = string.format("%s: %.0f / %.0f", T("hp"), hp, maxHp or 0)
     end
 end)
 
+-- ============================================================
+-- BOOT
+-- ============================================================
 if GetAuto() then
     local ok = LoadCfg()
-    if ok then print("[CHINON HUB] autoload: ok") else print("[CHINON HUB] autoload: no config") end
+    if ok then
+        print("[CHINON HUB] autoload: ok")
+    else
+        print("[CHINON HUB] autoload: no config")
+    end
 else
     _G._ChinonHub_SyncUI()
 end
