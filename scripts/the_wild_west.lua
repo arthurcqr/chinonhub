@@ -1,6 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v11.0 — Aimbot lock em NPCs hostis (inclui lojista armado), toggle CTRL real,
--- auto mine com pathfinding + teleport opcional + filtro de pickaxe + hide empty veins.
+-- CHINON HUB v11.1 — Remove box/fill de animais (mantém chams), adiciona health bars dinâmicas
+-- com posição configurável (top/right/left/bottom), otimizado para não redesenhar sem necessidade.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -53,6 +53,8 @@ local Config = {
     TracerFrom       = "Bottom",
     ESP_Health       = true,
     ESP_Distance     = true,
+    ESP_HealthBar    = true,
+    ESP_HealthBarPos = "top", -- "top" | "bottom" | "left" | "right"
     NoRagdoll        = true,
 
     InfiniteStamina  = false,
@@ -65,9 +67,8 @@ local Config = {
     SilentAim        = false,
     AimAssist        = false,
 
-    -- Auto Mine (absorvido da imagem 2)
     AutoMine              = false,
-    AutoMineMode          = "pathfind",   -- "pathfind" | "walk" | "teleport"
+    AutoMineMode          = "pathfind",
     AutoMineRadius        = 800,
     AutoMineOreTypes      = { Copper = true, Zinc = true, Iron = true, Silver = true, Gold = true, Quartz = true, Coal = true, Limestone = true },
     AutoMineIgnorePickaxe = false,
@@ -103,6 +104,9 @@ local Config = {
         FOV          = { R = 230, G = 45,  B = 55  },
         Radar        = { R = 230, G = 45,  B = 55  },
         RadarUser    = { R = 50,  G = 220, B = 255 },
+        HealthHigh   = { R = 34,  G = 197, B = 94  },
+        HealthMid    = { R = 250, G = 204, B = 21  },
+        HealthLow    = { R = 255, G = 60,  B = 60  },
     },
 
     MaxPlayerDist      = 700,
@@ -134,7 +138,7 @@ local Config = {
     AimbotPlayers      = true,
     AimbotAnimals      = false,
     AimbotNPC          = true,
-    AimbotHostileNPCOnly = true,   -- mira só em NPC que representa ameaça
+    AimbotHostileNPCOnly = true,
 
     RadarEnabled       = true,
     RadarSize          = 160,
@@ -582,7 +586,7 @@ local function RemoveHighlight(model)
 end
 
 -- ============================================================
--- SCANNERS — NPC HOSTIL (inclui lojista armado)
+-- SCANNERS
 -- ============================================================
 local PlayerModelCache = {}
 local AnimalCache      = {}
@@ -675,7 +679,6 @@ end
 
 local lastNPCPos = {}
 
--- Classificação: hostil = pode me matar (arma + facção OU movimento agressivo OU lojista armado)
 local function classifyNPC(model, hum)
     local nameLower = string.lower(model.Name)
     local displayLower = string.lower(tostring(hum.DisplayName or ""))
@@ -692,7 +695,6 @@ local function classifyNPC(model, hum)
 
     local hasWeapon = hasWeaponChild(model)
 
-    -- Hostil se: tem arma + (keyword de combate OU tag de facção OU atributo Hostile)
     local isCombatKeyword = false
     for _, kw in ipairs(COMBAT_NPC_HINTS) do
         if nameLower:find(kw, 1, true) or displayLower:find(kw, 1, true) then
@@ -714,7 +716,6 @@ local function classifyNPC(model, hum)
         or model:GetAttribute("IsEnemy") == true
         or model:GetAttribute("IsAI") == true
 
-    -- Movimento: NPC que anda em direção ao jogador ou rápido é ameaça
     local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
     local moving = false
     local movingTowardMe = false
@@ -734,12 +735,6 @@ local function classifyNPC(model, hum)
         end
     end
 
-    -- Decisão final de hostilidade:
-    -- 1) Lojista COM arma = hostil (lojista que saca arma atira)
-    -- 2) Combat keyword + arma = hostil
-    -- 3) Combat tag = hostil
-    -- 4) Hostile attr = hostil
-    -- 5) Movendo em direção ao jogador + arma = hostil
     local hostile = false
     if isVendor and hasWeapon then
         hostile = true
@@ -753,7 +748,6 @@ local function classifyNPC(model, hum)
         hostile = true
     end
 
-    -- Classificação para ESP/aimbot
     local class
     if hostile then
         class = "combat"
@@ -766,68 +760,22 @@ local function classifyNPC(model, hum)
     return class, hostile, isVendor, hasWeapon, movingTowardMe
 end
 
--- ============================================================
 -- LOOT WHITELIST
--- ============================================================
 local LOOT_WHITELIST = {
-    ["MoneyBag"] = "money",
-    ["Money_Bag"] = "money",
-    ["CashBag"] = "money",
-    ["Cash_Bag"] = "money",
-    ["CoinPurse"] = "money",
-    ["GoldPile"] = "goldbar",
-    ["GoldBar"] = "goldbar",
-    ["Gold_Bar"] = "goldbar",
-    ["GoldNugget"] = "goldbar",
-    ["BountyBag"] = "bounty",
-    ["Bounty_Bag"] = "bounty",
-    ["Bounty"] = "bounty",
-    ["LootBag"] = "bag",
-    ["Loot_Bag"] = "bag",
-    ["Pouch"] = "bag",
-    ["Sack"] = "bag",
-    ["Arch_SackSimple"] = "bag",
-    ["RolledUpSleepingBag"] = "bag",
-    ["CashRegister"] = "register",
-    ["GearChest"] = "chest",
-    ["Chest"] = "chest",
-    ["Safe"] = "safe",
-    ["Lockbox"] = "safe",
-    ["Hide"] = "hide",
-    ["Pelt"] = "hide",
-    ["Fur"] = "hide",
-    ["Tooth"] = "tooth",
-    ["Fang"] = "tooth",
-    ["Claw"] = "tooth",
-    ["Horn"] = "tooth",
-    ["Antler"] = "tooth",
-    ["Meat"] = "meat",
-    ["Venison"] = "meat",
-    ["CopperOre"] = "ore",
-    ["ZincOre"] = "ore",
-    ["IronOre"] = "ore",
-    ["SilverOre"] = "ore",
-    ["GoldOre"] = "ore",
-    ["QuartzOre"] = "ore",
-    ["CoalOre"] = "ore",
-    ["LimestoneOre"] = "ore",
-    ["Ore"] = "ore",
-    ["Nugget"] = "ore",
-    ["Ruby"] = "gem",
-    ["Emerald"] = "gem",
-    ["Sapphire"] = "gem",
-    ["Diamond"] = "gem",
-    ["UncutRuby"] = "gem",
-    ["Watermelon"] = "food",
-    ["Apple"] = "food",
-    ["Banana"] = "food",
-    ["Berry"] = "food",
-    ["Ammo"] = "supply",
-    ["Bullet"] = "supply",
-    ["Dynamite"] = "supply",
-    ["Powder"] = "supply",
-    ["Herb"] = "supply",
-    ["Whiskey"] = "supply",
+    ["MoneyBag"] = "money", ["Money_Bag"] = "money", ["CashBag"] = "money", ["Cash_Bag"] = "money",
+    ["CoinPurse"] = "money", ["GoldPile"] = "goldbar", ["GoldBar"] = "goldbar", ["Gold_Bar"] = "goldbar",
+    ["GoldNugget"] = "goldbar", ["BountyBag"] = "bounty", ["Bounty_Bag"] = "bounty", ["Bounty"] = "bounty",
+    ["LootBag"] = "bag", ["Loot_Bag"] = "bag", ["Pouch"] = "bag", ["Sack"] = "bag",
+    ["Arch_SackSimple"] = "bag", ["RolledUpSleepingBag"] = "bag", ["CashRegister"] = "register",
+    ["GearChest"] = "chest", ["Chest"] = "chest", ["Safe"] = "safe", ["Lockbox"] = "safe",
+    ["Hide"] = "hide", ["Pelt"] = "hide", ["Fur"] = "hide", ["Tooth"] = "tooth", ["Fang"] = "tooth",
+    ["Claw"] = "tooth", ["Horn"] = "tooth", ["Antler"] = "tooth", ["Meat"] = "meat", ["Venison"] = "meat",
+    ["CopperOre"] = "ore", ["ZincOre"] = "ore", ["IronOre"] = "ore", ["SilverOre"] = "ore",
+    ["GoldOre"] = "ore", ["QuartzOre"] = "ore", ["CoalOre"] = "ore", ["LimestoneOre"] = "ore",
+    ["Ore"] = "ore", ["Nugget"] = "ore", ["Ruby"] = "gem", ["Emerald"] = "gem", ["Sapphire"] = "gem",
+    ["Diamond"] = "gem", ["UncutRuby"] = "gem", ["Watermelon"] = "food", ["Apple"] = "food",
+    ["Banana"] = "food", ["Berry"] = "food", ["Ammo"] = "supply", ["Bullet"] = "supply",
+    ["Dynamite"] = "supply", ["Powder"] = "supply", ["Herb"] = "supply", ["Whiskey"] = "supply",
     ["Tonic"] = "supply",
 }
 
@@ -1003,7 +951,6 @@ local function scanOres()
                         local attr = model:GetAttribute("OreRemaining") or model:GetAttribute("Remaining")
                         if type(attr) == "number" then remaining = attr end
                     end
-                    -- Fallback: mesh nomeado (CopperOre, ZincOre, etc.)
                     if remaining == 1 and not depleted then
                         for _, d in ipairs(model:GetDescendants()) do
                             if d:IsA("MeshPart") or d:IsA("BasePart") then
@@ -1144,7 +1091,7 @@ task.spawn(function() while LP.Parent do pcall(scanProps); task.wait(2.5) end en
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- AUTO MINE (pathfind + teleport opcional + filtro)
+-- AUTO MINE
 -- ============================================================
 local autoMineState = {
     active = false,
@@ -1162,7 +1109,6 @@ local function pickAutoMineTarget()
     local best, bestDist = nil, Config.AutoMineRadius
     for model, info in pairs(OreCache) do
         if model.Parent and info.bp and info.bp.Parent then
-            -- Hide empty veins
             if not (Config.AutoMineHideEmpty and info.remaining <= 0) then
                 local oreLower = string.lower(info.oreType)
                 local allowed = false
@@ -1221,7 +1167,6 @@ local function autoMineStep()
 
     local now = os.clock()
 
-    -- Se não tem alvo ou alvo sumiu/esgotou, procurar novo
     if not autoMineState.target or not autoMineState.target.Parent or not OreCache[autoMineState.target] then
         local target, dist = pickAutoMineTarget()
         if target then
@@ -1231,7 +1176,6 @@ local function autoMineStep()
             autoMineState.wpIdx = 1
             autoMineState.stuckTimer = 0
             autoMineState.lastPos = root.Position
-            -- Se teleport mode, teleporta direto
             if Config.AutoMineMode == "teleport" then
                 local info = OreCache[target]
                 if info and info.bp and now - autoMineState.lastTeleport >= Config.AutoMineTeleportCooldown then
@@ -1258,7 +1202,6 @@ local function autoMineStep()
     local dist = (targetPos - myPos).Magnitude
 
     if dist <= 6 then
-        -- Perto: parar e minerar
         hum:Move(Vector3.new(0, 0, 0), false)
         local prompt = target:FindFirstChildWhichIsA("ProximityPrompt", true)
         if prompt then
@@ -1272,7 +1215,6 @@ local function autoMineStep()
         return
     end
 
-    -- Modo teleport
     if Config.AutoMineMode == "teleport" then
         if now - autoMineState.lastTeleport >= Config.AutoMineTeleportCooldown then
             root.CFrame = CFrame.new(targetPos + Vector3.new(0, 3, 0))
@@ -1281,7 +1223,6 @@ local function autoMineStep()
         return
     end
 
-    -- Modo pathfind
     if Config.AutoMineMode == "pathfind" then
         if not autoMineState.path or autoMineState.path.Status ~= Enum.PathStatus.Success then
             autoMineState.path = buildPath(targetPos)
@@ -1289,7 +1230,6 @@ local function autoMineStep()
                 autoMineState.waypoints = autoMineState.path:GetWaypoints()
                 autoMineState.wpIdx = 1
             else
-                -- Fallback: MoveTo direto
                 hum:MoveTo(targetPos)
                 return
             end
@@ -1306,11 +1246,9 @@ local function autoMineStep()
                 autoMineState.wpIdx = autoMineState.wpIdx + 1
             end
         else
-            -- Chegou ao fim do path, MoveTo direto
             hum:MoveTo(targetPos)
         end
 
-        -- Stuck detection
         if autoMineState.lastPos and (myPos - autoMineState.lastPos).Magnitude < 1 then
             autoMineState.stuckTimer = autoMineState.stuckTimer + 0.25
             if autoMineState.stuckTimer > 3.0 then
@@ -1326,7 +1264,6 @@ local function autoMineStep()
         return
     end
 
-    -- Modo walk (MoveTo direto)
     hum:MoveTo(targetPos)
     if autoMineState.lastPos and (myPos - autoMineState.lastPos).Magnitude < 1 then
         autoMineState.stuckTimer = autoMineState.stuckTimer + 0.25
@@ -1354,7 +1291,7 @@ end)
 -- ============================================================
 local function DiagnoseNPCs()
     local lines = {}
-    table.insert(lines, "=== CHINON NPC DIAG v11 ===")
+    table.insert(lines, "=== CHINON NPC DIAG v11.1 ===")
     table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
     table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
 
@@ -1413,7 +1350,7 @@ end
 
 local function DiagnoseDropped()
     local lines = {}
-    table.insert(lines, "=== CHINON LOOT DIAG v11 ===")
+    table.insert(lines, "=== CHINON LOOT DIAG v11.1 ===")
     table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
     table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
 
@@ -1464,7 +1401,7 @@ local function DiagnoseDropped()
 end
 
 -- ============================================================
--- AIMBOT (mira em hostis: arma + facção OU lojista armado)
+-- AIMBOT
 -- ============================================================
 local function isAimbotKeyDown()
     if Config.AimbotKey == "MouseButton2" then
@@ -1516,8 +1453,6 @@ local function FindAimTarget()
     if Config.AimbotNPC then
         for npc, info in pairs(NPCCache) do
             if npc.Parent and info.hp > 0 then
-                -- Se HostileNPCOnly: mira em hostile (arma + facção OU lojista armado)
-                -- Se não: mira em qualquer NPC (inclui vendor passivo)
                 if (not Config.AimbotHostileNPCOnly) or info.hostile then
                     consider(npc)
                 end
@@ -1748,8 +1683,71 @@ local function HideEntityDrawings(d)
     if d.headPoint then d.headPoint.Visible = false end
     if d.name then d.name.Visible = false end
     if d.tracer then d.tracer.Visible = false end
+    if d.healthBg then d.healthBg.Visible = false end
+    if d.healthFg then d.healthFg.Visible = false end
     if d.bones then
         for _, ln in ipairs(d.bones) do pcall(function() ln.Visible = false end) end
+    end
+end
+
+-- Health bar com cor dinâmica
+local function HealthColor(ratio)
+    local C = Config.Colors
+    if ratio >= 0.6 then return rgb(C.HealthHigh)
+    elseif ratio >= 0.3 then return rgb(C.HealthMid)
+    else return rgb(C.HealthLow) end
+end
+
+local function DrawHealthBar(d, sp, h, w, hp, maxHp)
+    if not Config.ESP_HealthBar or not hasDrawing then
+        if d.healthBg then d.healthBg.Visible = false end
+        if d.healthFg then d.healthFg.Visible = false end
+        return
+    end
+    if not maxHp or maxHp <= 0 then
+        if d.healthBg then d.healthBg.Visible = false end
+        if d.healthFg then d.healthFg.Visible = false end
+        return
+    end
+    local ratio = math.clamp(hp / maxHp, 0, 1)
+    local barW, barH = 50, 5
+    local pos = Config.ESP_HealthBarPos or "top"
+    local bgPos, fgSize, fgPos
+
+    if pos == "top" then
+        bgPos = Vector2.new(sp.X - barW / 2, sp.Y - h / 2 - 24)
+        fgSize = Vector2.new(barW * ratio, barH)
+        fgPos = bgPos
+    elseif pos == "bottom" then
+        bgPos = Vector2.new(sp.X - barW / 2, sp.Y + h / 2 + 10)
+        fgSize = Vector2.new(barW * ratio, barH)
+        fgPos = bgPos
+    elseif pos == "left" then
+        bgPos = Vector2.new(sp.X - w / 2 - 12, sp.Y - barH / 2)
+        fgSize = Vector2.new(barW * ratio, barH)
+        fgPos = bgPos
+    else -- right
+        bgPos = Vector2.new(sp.X + w / 2 + 4, sp.Y - barH / 2)
+        fgSize = Vector2.new(barW * ratio, barH)
+        fgPos = bgPos
+    end
+
+    if not d.healthBg then
+        d.healthBg = NewDrawing("Square", { Filled = true, Thickness = 0, Color = Color3.fromRGB(20, 20, 20), Transparency = 0.25, Size = Vector2.new(barW, barH) })
+    end
+    if not d.healthFg then
+        d.healthFg = NewDrawing("Square", { Filled = true, Thickness = 0 })
+    end
+    if d.healthBg then
+        d.healthBg.Size = Vector2.new(barW, barH)
+        d.healthBg.Position = bgPos
+        d.healthBg.Visible = true
+    end
+    if d.healthFg then
+        d.healthFg.Size = fgSize
+        d.healthFg.Position = fgPos
+        d.healthFg.Color = HealthColor(ratio)
+        d.healthFg.Visible = true
     end
 end
 
@@ -1923,6 +1921,9 @@ local function RenderESP()
                                         d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
                                         d.name.Visible = true
                                     end
+                                    if hum then
+                                        DrawHealthBar(d, sp, h, w, hum.Health, hum.MaxHealth)
+                                    end
                                 else
                                     HideEntityDrawings(d)
                                 end
@@ -1979,6 +1980,7 @@ local function RenderESP()
                                         d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
                                         d.name.Visible = true
                                     end
+                                    DrawHealthBar(d, sp, h, w, info.hp, info.maxHp)
                                 else
                                     HideEntityDrawings(d)
                                 end
@@ -2019,12 +2021,17 @@ local function RenderESP()
                                 local sp, onScreen = ScreenPos(pos3 + Vector3.new(0, 2, 0))
                                 if onScreen then
                                     seenFrame[animal] = true
-                                    local h = math.clamp(1400 / math.max(dist, 1), 20, 220)
-                                    local w = h * 0.62
+                                    -- ANIMAIS: sem box/fill, só chams + nome + health bar
                                     d = EnsureDrawings(animal)
-                                    DrawBoxAndHead(d, sp, h, w, color)
+                                    -- Garantir que box/fill/headCircle/headPoint fiquem escondidos
+                                    if d.box then d.box.Visible = false end
+                                    if d.fill then d.fill.Visible = false end
+                                    if d.headCircle then d.headCircle.Visible = false end
+                                    if d.headPoint then d.headPoint.Visible = false end
                                     DrawBones(d, animal, color)
                                     DrawTracer(d, sp, color)
+                                    local h = math.clamp(1400 / math.max(dist, 1), 20, 220)
+                                    local w = h * 0.62
                                     if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                                     if d.name then
                                         local hpTxt = Config.ESP_Health and string.format(" [%d]", math.floor(info.hp)) or ""
@@ -2034,6 +2041,7 @@ local function RenderESP()
                                         d.name.Position = Vector2.new(sp.X, sp.Y - h / 2 - 12)
                                         d.name.Visible = true
                                     end
+                                    DrawHealthBar(d, sp, h, w, info.hp, info.maxHp)
                                 else
                                     HideEntityDrawings(d)
                                 end
@@ -2249,27 +2257,16 @@ RunService:BindToRenderStep("ChinonESP", Enum.RenderPriority.Camera.Value + 1, R
 -- EXPORTS + TOGGLE CTRL DIREITO
 -- ============================================================
 _G._ChinonTWW_OpenMenu = function()
-    -- Hub gerencia UI; TWW só garante que está vivo
 end
 
 _G._ChinonTWW_SetVisible = function(v)
-    -- TWW não tem UI própria; visibilidade é do Hub
 end
 
--- Toggle real: CTRL direito alterna TWW <-> Hub
--- O Hub chama _G._ChinonHub_SwitchToHub quando CTRL é pressionado
--- Aqui registramos o listener no lado TWW para esconder o Hub e mostrar TWW (que é só overlay)
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.RightControl then
-        -- Alterna: se Hub está visível, esconde; se não, mostra
-        -- O Hub expõe _G._ChinonHub_SetVisible
-        if _G._ChinonHub_SetVisible then
-            -- Verifica estado atual via Main.Visible? Não temos acesso direto.
-            -- Solução: Hub registra _G._ChinonHub_Toggle
-            if _G._ChinonHub_Toggle then
-                pcall(_G._ChinonHub_Toggle)
-            end
+        if _G._ChinonHub_Toggle then
+            pcall(_G._ChinonHub_Toggle)
         end
     end
 end)
@@ -2303,4 +2300,4 @@ _G._ChinonKill[PLACE_ID] = function()
     print("[CHINON HUB] TWW kill executado.")
 end
 
-print("[CHINON HUB] TWW v11.0 carregado. Aimbot hostil (inclui lojista armado), toggle CTRL, auto mine pathfind/teleport.")
+print("[CHINON HUB] TWW v11.1 carregado. Box/fill removido de animais, health bars dinâmicas ativas.")
