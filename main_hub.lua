@@ -1,22 +1,23 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores
--- CHINON HUB v9.3 — Loader: carregar/descarregar, exclusividade total, Kill Hub completo,
--- toggle flutuante + F1, Spy interno. Não roda nenhum script de jogo antes do usuário selecionar.
---
+-- CHINON HUB v9.4 — Loader + Spy Reader exportável + Kill completo + toggle flutuante.
 -- ===== README =====
 -- Fluxo:
---   1) Hub abre e NÃO executa script de jogo automaticamente.
---   2) "Carregar" baixa, compila e executa apenas o script clicado.
---   3) Ao carregar TWW, hub esconde e chama _G._ChinonTWW_OpenMenu() se existir.
---   4) "Descarregar" chama _G._ChinonKill[placeId] do script e limpa o registro.
---   5) "KILL HUB" chama o kill de TODOS os scripts carregados, remove UI, unbind e destrói tudo.
+--   1) Hub abre sem executar nenhum script de jogo.
+--   2) "Carregar" baixa/compila/roda apenas o script clicado.
+--   3) Ao carregar TWW, hub esconde e chama _G._ChinonTWW_OpenMenu().
+--   4) "Descarregar" chama _G._ChinonKill[placeId] e limpa o registro.
+--   5) "KILL HUB" mata todos os scripts carregados, desfaz hook do spy, destrói GUI.
 -- Exclusividade:
---   Hub.SetVisible(true)  -> TWW.SetVisible(false)
---   TWW.SetVisible(true)  -> Hub.SetVisible(false)
+--   Hub.SetVisible(true) -> TWW.SetVisible(false)
+--   TWW.SetVisible(true) -> Hub.SetVisible(false)
 -- Keybinds:
---   F1          = alterna Hub
---   RightControl= alterna TWW <-> Hub (lado TWW)
+--   F1           = alterna Hub
+--   RightControl = alterna TWW <-> Hub (lado TWW)
 -- Toggle flutuante:
---   Botão "C" aparece quando Hub está escondido; clicar abre o Hub.
+--   Botão "C" aparece com Hub escondido; clicar abre o Hub.
+-- Spy Reader:
+--   Spy interno via hookmetamethod(__namecall) em FireServer/InvokeServer.
+--   "Exportar" copia relatório para clipboard + salva ChinonSpy_<PlaceId>.txt.
 -- ==================================
 
 local Players    = game:GetService("Players")
@@ -65,7 +66,7 @@ local Registry = {
     {
         placeId = 2317712696,
         name    = "The Wild West",
-        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR · BONES · TRACERS · NORAGDOLL · WEAPONRY",
+        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR · BONES · TRACERS · NORAGDOLL · WEAPONRY · DIAG",
         url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
         fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
     },
@@ -523,6 +524,52 @@ spyToggle.MouseButton1Click:Connect(function()
     spyToggle.Text = "Spy interno: " .. (internalSpyOn and "ON" or "OFF")
 end)
 
+local spyExport = Instance.new("TextButton")
+spyExport.Size = UDim2.new(0, 120, 0, 30); spyExport.Position = UDim2.new(0, 180, 0, 40)
+spyExport.BackgroundColor3 = Theme.blue; spyExport.Text = "Exportar"
+spyExport.TextColor3 = Color3.fromRGB(255, 255, 255); spyExport.Font = Enum.Font.GothamBold; spyExport.TextSize = 11
+spyExport.AutoButtonColor = false; spyExport.Parent = spyPage
+Instance.new("UICorner", spyExport).CornerRadius = UDim.new(0, 6)
+
+local spyClear = Instance.new("TextButton")
+spyClear.Size = UDim2.new(0, 100, 0, 30); spyClear.Position = UDim2.new(0, 310, 0, 40)
+spyClear.BackgroundColor3 = Color3.fromRGB(190, 45, 50); spyClear.Text = "Limpar"
+spyClear.TextColor3 = Color3.fromRGB(255, 255, 255); spyClear.Font = Enum.Font.GothamBold; spyClear.TextSize = 11
+spyClear.AutoButtonColor = false; spyClear.Parent = spyPage
+Instance.new("UICorner", spyClear).CornerRadius = UDim.new(0, 6)
+
+local function ExportSpyLogs()
+    local out = {}
+    table.insert(out, "=== CHINON SPY EXPORT ===")
+    table.insert(out, "PlaceId: " .. tostring(game.PlaceId))
+    table.insert(out, "Jogo: " .. GameInfo.name)
+    table.insert(out, "Data: " .. os.date("%Y-%m-%d %H:%M:%S"))
+    table.insert(out, "Total: " .. tostring(#SpyLogs))
+    table.insert(out, "")
+    for i, info in ipairs(SpyLogs) do
+        table.insert(out, string.format("[%d] %s | %s | %s", i, tostring(info.remoteName or "?"), tostring(info.direction), tostring(info.path or "?")))
+        if info.argsStr then table.insert(out, "    args: " .. tostring(info.argsStr)) end
+        if info.summary and #info.summary > 0 then
+            table.insert(out, "    summary: " .. table.concat(info.summary, " ; "))
+        end
+    end
+    return table.concat(out, "\n")
+end
+
+spyExport.MouseButton1Click:Connect(function()
+    local txt = ExportSpyLogs()
+    if type(setclipboard) == "function" then pcall(setclipboard, txt) end
+    if type(writefile) == "function" then
+        pcall(writefile, "ChinonSpy_" .. tostring(game.PlaceId) .. ".txt", txt)
+    end
+    print("[CHINON HUB] Spy exportado (" .. tostring(#SpyLogs) .. " logs).")
+end)
+
+spyClear.MouseButton1Click:Connect(function()
+    SpyLogs = {}
+    refreshSpyUI()
+end)
+
 local spyList = Instance.new("ScrollingFrame")
 spyList.Size = UDim2.new(1, -24, 0, 360); spyList.Position = UDim2.new(0, 12, 0, 80)
 spyList.BackgroundTransparency = 1; spyList.BorderSizePixel = 0; spyList.ScrollBarThickness = 3
@@ -585,22 +632,18 @@ killBtn.TextColor3 = Color3.fromRGB(255, 255, 255); killBtn.Font = Enum.Font.Got
 killBtn.AutoButtonColor = false; killBtn.Parent = cKill
 Instance.new("UICorner", killBtn).CornerRadius = UDim.new(0, 7)
 killBtn.MouseButton1Click:Connect(function()
-    -- kill all loaded game scripts first
     for name, _ in pairs(loadedScripts) do
         local e = FindEntryByName(name)
         if e then KillEntry(e, true) end
     end
-    -- also clear any _G._ChinonKill current place
     if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then
         pcall(_G._ChinonKill[game.PlaceId])
     end
-    -- close spy hook
     if internalSpyHook then
         internalSpyOn = false
         pcall(function() hookmetamethod(game, "__namecall", internalSpyHook) end)
         internalSpyHook = nil
     end
-    -- destroy UI + disconnect
     pcall(function() Gui:Destroy() end)
     _G._ChinonHub_SetVisible = nil
     _G._ChinonHub_SwitchToHub = nil
@@ -661,4 +704,4 @@ end)
 
 SelectTab("JOGOS")
 SetHubVisible(true)
-print("[CHINON HUB] v9.3 carregado. F1 alterna o Hub. Toggle 'C' ativo. Nenhum script de jogo roda sem clicar em Carregar.")
+print("[CHINON HUB] v9.4 carregado. F1 alterna o Hub. Toggle 'C' ativo.")
