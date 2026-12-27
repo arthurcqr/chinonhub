@@ -1,6 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9.5 — NPC combativo detectado por armas filhas + DisplayName; aimbot em RenderPriority.Last;
--- combat expandido para attributes/descendants; props explosivos; DIAG com DisplayName e armas.
+-- CHINON HUB v9.6 — DIAG de itens dropados, ESP classificado (money/bounty/bag/hide/tooth/meat/ore/food/supply),
+-- props explosivos, NPC combativo por arma/DisplayName, aimbot RenderPriority.Last, combat expandido.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -40,6 +40,7 @@ local Config = {
     ESP_Ores         = true,
     ESP_Loot         = true,
     ESP_Money        = true,
+    ESP_Bounty       = true,
     ESP_Props        = true,
     ESP_Chams        = true,
     ESP_Box          = true,
@@ -80,6 +81,7 @@ local Config = {
         Ore          = { R = 255, G = 215, B = 0   },
         Loot         = { R = 56,  G = 189, B = 248 },
         Money        = { R = 34,  G = 197, B = 94  },
+        Bounty       = { R = 255, G = 165, B = 0   },
         Prop         = { R = 255, G = 90,  B = 20  },
         ChamsFill    = { R = 230, G = 45,  B = 55  },
         Box          = { R = 255, G = 255, B = 255 },
@@ -94,8 +96,9 @@ local Config = {
     MaxAnimalDist      = 1600,
     MaxNPCDist         = 900,
     MaxOreDist         = 900,
-    MaxLootDist        = 500,
-    MaxMoneyDist       = 600,
+    MaxLootDist        = 600,
+    MaxMoneyDist       = 700,
+    MaxBountyDist      = 700,
     MaxPropDist        = 700,
     LegendaryHPThresh  = 600,
     ThunderParticle    = "Strike2",
@@ -233,7 +236,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- MÓDULOS EXTRAS (combat expandido)
+-- MÓDULOS EXTRAS
 -- ============================================================
 task.spawn(function()
     while LP.Parent do
@@ -565,7 +568,7 @@ local function RemoveHighlight(model)
 end
 
 -- ============================================================
--- SCANNERS + COMBAT NPC DETECTION
+-- SCANNERS + COMBAT NPC + LOOT CLASSIFICATION
 -- ============================================================
 local PlayerModelCache = {}
 local AnimalCache      = {}
@@ -573,6 +576,7 @@ local NPCCache         = {}
 local OreCache         = {}
 local LootCache        = {}
 local MoneyCache       = {}
+local BountyCache      = {}
 local PropCache        = {}
 local ThunderCache     = {}
 
@@ -672,6 +676,29 @@ local function isCombatNPC(model, hum)
         end
     end
     return false
+end
+
+-- Categorias de loot (para classificar o que caiu no chão)
+local LOOT_CATEGORIES = {
+    money  = { "moneybag", "money_bag", "cashbag", "cash_bag", "money", "cash", "coin", "goldbar", "gold_bar" },
+    bounty = { "bountybag", "bounty_bag", "bounty", "reward" },
+    bag    = { "lootbag", "loot_bag", "bag", "pouch", "sack" },
+    hide   = { "hide", "pelt", "fur", "skin", "leather" },
+    tooth  = { "tooth", "teeth", "claw", "fang", "horn", "antler", "bone" },
+    meat   = { "meat", "venison", "steak", "beef", "pork", "carcass" },
+    ore    = { "ore", "nugget", "copper", "iron", "silver", "gold", "coal", "quartz", "crystal", "diamond", "ruby", "emerald", "sapphire", "gem" },
+    food   = { "watermelon", "melon", "apple", "banana", "berry", "fruit", "food", "ration" },
+    supply = { "ammo", "bullet", "dynamite", "powder", "herb", "plant", "bottle", "whiskey", "tonic", "supply", "crate", "chest", "pickup" },
+}
+
+local function classifyLootName(name)
+    local ln = string.lower(tostring(name or ""))
+    for cat, kws in pairs(LOOT_CATEGORIES) do
+        for _, kw in ipairs(kws) do
+            if ln:find(kw, 1, true) then return cat end
+        end
+    end
+    return nil
 end
 
 local function scanPlayers()
@@ -774,11 +801,6 @@ local function scanOres()
     end
 end
 
-local ITEM_KEYWORDS = {
-    "watermelon", "melon", "apple", "banana", "food", "meat", "berry", "fruit",
-    "coin", "cash", "money", "bag", "pouch", "ammo", "bullet", "herb", "plant",
-    "pickup", "supply", "crate", "chest", "gold", "nugget", "ore", "dynamite", "bottle",
-}
 local BAD_KEYWORDS = {
     "body", "scope", "scopeBody", "barrel", "stock", "trigger", "grip", "cylinder",
     "revolver", "rifle", "shotgun", "pistol", "gun", "weapon", "tool", "hat", "shirt", "pants",
@@ -821,6 +843,7 @@ end
 local function scanDropped()
     LootCache = {}
     MoneyCache = {}
+    BountyCache = {}
     local seen = {}
 
     local function considerItem(obj)
@@ -833,21 +856,27 @@ local function scanDropped()
             or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
         local hasClick = obj:FindFirstChildOfClass("ClickDetector") ~= nil
             or obj:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
-        if not (hasPrompt or hasClick) then return end
+        local cat = classifyLootName(obj.Name)
+        if not (hasPrompt or hasClick or cat ~= nil) then return end
         if isBadName(obj.Name) then return end
         local pos = getPos(obj)
         if not pos then return end
-        local isMoney = ln:find("money", 1, true) or ln:find("cash", 1, true)
-            or ln:find("coin", 1, true) or ln:find("bag", 1, true) or ln:find("gold", 1, true)
-        if isMoney then
-            MoneyCache[obj] = { pos = pos }
+
+        if cat == "money" then
+            MoneyCache[obj] = { pos = pos, name = obj.Name, category = "money" }
             return
         end
-        for _, kw in ipairs(ITEM_KEYWORDS) do
-            if ln:find(kw, 1, true) then
-                LootCache[obj] = { pos = pos }
-                return
-            end
+        if cat == "bounty" then
+            BountyCache[obj] = { pos = pos, name = obj.Name, category = "bounty" }
+            return
+        end
+        if cat then
+            LootCache[obj] = { pos = pos, name = obj.Name, category = cat }
+            return
+        end
+        -- fallback: prompt/click sem nome reconhecido
+        if hasPrompt or hasClick then
+            LootCache[obj] = { pos = pos, name = obj.Name, category = "loot" }
         end
     end
 
@@ -862,7 +891,7 @@ local function scanDropped()
         end
     end
 
-    for _, tag in ipairs({"Money", "Cash", "MoneyBag", "GoldBar", "DroppedItem", "DroppedItems", "Loot", "LootChest", "Pickup", "Watermelon", "Food", "Item"}) do
+    for _, tag in ipairs({"Money", "Cash", "MoneyBag", "GoldBar", "DroppedItem", "DroppedItems", "Loot", "LootChest", "Pickup", "Watermelon", "Food", "Item", "BountyBag", "LootBag", "Hide", "Pelt", "Tooth", "Meat"}) do
         for _, obj in ipairs(CS:GetTagged(tag)) do considerItem(obj) end
     end
 end
@@ -929,7 +958,7 @@ task.spawn(function() while LP.Parent do pcall(scanProps); task.wait(2.5) end en
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- DIAGNÓSTICO DE NPC
+-- DIAGNÓSTICO DE NPC + ITENS DROPADOS
 -- ============================================================
 local function DiagnoseNPCs()
     local lines = {}
@@ -995,6 +1024,67 @@ local function DiagnoseNPCs()
         end
     end
 
+    return table.concat(lines, "\n")
+end
+
+local function DiagnoseDropped()
+    local lines = {}
+    table.insert(lines, "=== CHINON LOOT DIAG ===")
+    table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
+    table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
+
+    local seen = {}
+    local count = 0
+
+    local function inspect(obj, parentName)
+        if not obj or not obj.Parent or seen[obj] then return end
+        seen[obj] = true
+        if obj:FindFirstChildOfClass("Humanoid") then return end
+        if isDescendantOfCharacterOrTool(obj) then return end
+
+        local hasPrompt = obj:FindFirstChildOfClass("ProximityPrompt") ~= nil
+            or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
+        local hasClick = obj:FindFirstChildOfClass("ClickDetector") ~= nil
+            or obj:FindFirstChildWhichIsA("ClickDetector", true) ~= nil
+        local cat = classifyLootName(obj.Name)
+        if not (hasPrompt or hasClick or cat ~= nil) then return end
+
+        local pos = getPos(obj)
+        if not pos then return end
+
+        local promptInfo = ""
+        local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if prompt then
+            promptInfo = string.format("prompt(action=%s,object=%s)", tostring(prompt.ActionText), tostring(prompt.ObjectText))
+        end
+        local attrs = {}
+        for k, v in pairs(obj:GetAttributes()) do
+            if type(v) ~= "table" and type(v) ~= "Instance" then
+                table.insert(attrs, tostring(k) .. "=" .. tostring(v))
+            end
+        end
+        local tags = CS:GetTags(obj)
+        local bp = safeBasePart(obj)
+        local sizeStr = "nil"
+        if bp then
+            sizeStr = string.format("%.1f,%.1f,%.1f", bp.Size.X, bp.Size.Y, bp.Size.Z)
+        end
+        count = count + 1
+        table.insert(lines, string.format(
+            "[%s] %s | class=%s | cat=%s | prompt=%s | click=%s | pos=%.0f,%.0f,%.0f | size=%s | %s | attrs={%s} | tags={%s} | parent=%s",
+            parentName, obj.Name, obj.ClassName, tostring(cat or "none"),
+            tostring(hasPrompt), tostring(hasClick),
+            pos.X, pos.Y, pos.Z, sizeStr, promptInfo,
+            table.concat(attrs, ","), table.concat(tags, ","),
+            obj.Parent and obj.Parent:GetFullName() or "nil"
+        ))
+    end
+
+    scanTree(Workspace, 2, function(c)
+        if c:IsA("Model") or c:IsA("BasePart") then inspect(c, "Workspace") end
+    end)
+
+    table.insert(lines, string.format("Total encontrado: %d", count))
     return table.concat(lines, "\n")
 end
 
@@ -1612,7 +1702,37 @@ local function RenderESP()
                             if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                             if d.name then
                                 local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                d.name.Text = "[$] " .. obj.Name .. distTxt
+                                d.name.Text = "[$] " .. tostring(info.name or obj.Name) .. distTxt
+                                d.name.Color = color
+                                d.name.Position = sp
+                                d.name.Visible = true
+                            end
+                        else
+                            HideEntityDrawings(d)
+                        end
+                    else
+                        HideEntityDrawings(d)
+                    end
+                end
+            end
+        end
+
+        if Config.ESP_Bounty then
+            for obj, info in pairs(BountyCache) do
+                if obj.Parent and info.pos then
+                    local dist = (info.pos - my).Magnitude
+                    local d = drawings[obj]
+                    if dist <= Config.MaxBountyDist then
+                        local color = rgb(C.Bounty)
+                        EnsureHighlight(obj, color)
+                        local sp, onScreen = ScreenPos(info.pos + Vector3.new(0, 1, 0))
+                        if onScreen then
+                            seenFrame[obj] = true
+                            d = EnsureDrawings(obj)
+                            if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
+                            if d.name then
+                                local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
+                                d.name.Text = "[BOUNTY] " .. tostring(info.name or obj.Name) .. distTxt
                                 d.name.Color = color
                                 d.name.Position = sp
                                 d.name.Visible = true
@@ -1642,7 +1762,8 @@ local function RenderESP()
                             if not d.name then d.name = NewDrawing("Text", { Size = 12, Center = true, Outline = true }) end
                             if d.name then
                                 local distTxt = Config.ESP_Distance and string.format(" [%dm]", math.floor(dist)) or ""
-                                d.name.Text = "[ITEM] " .. obj.Name .. distTxt
+                                local catTxt = string.upper(tostring(info.category or "LOOT"))
+                                d.name.Text = "[" .. catTxt .. "] " .. tostring(info.name or obj.Name) .. distTxt
                                 d.name.Color = color
                                 d.name.Position = sp
                                 d.name.Visible = true
@@ -1734,8 +1855,8 @@ Gui.Parent = playerGui
 
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 780, 0, 560)
-Main.Position = UDim2.new(0.5, -390, 0.5, -280)
+Main.Size = UDim2.new(0, 780, 0, 580)
+Main.Position = UDim2.new(0.5, -390, 0.5, -290)
 Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
 Main.BorderSizePixel = 0
 Main.Active = true
@@ -1789,7 +1910,7 @@ Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamB
 
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.new(0, 320, 0, 14); SubTitle.Position = UDim2.new(0.5, -160, 0, 33)
-SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.5"
+SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.6"
 SubTitle.TextColor3 = Color3.fromRGB(180, 50, 58); SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
 
 local HubBtn = Instance.new("TextButton")
@@ -1822,7 +1943,7 @@ local Tabs = {
     { key = "ESP",    label = "Visual / ESP" },
     { key = "MUNDO",  label = "Mundo" },
     { key = "MODS",   label = "Player / Combat" },
-    { key = "DIAG",   label = "Diag NPC" },
+    { key = "DIAG",   label = "Diag NPC/Loot" },
     { key = "COR",    label = "Cor / RGB" },
     { key = "CONFIG", label = "Config" },
 }
@@ -2100,13 +2221,15 @@ worldTitle.BackgroundTransparency = 1; worldTitle.Text = "MUNDO / ITENS"
 worldTitle.TextColor3 = Color3.fromRGB(245, 85, 95); worldTitle.Font = Enum.Font.GothamBlack; worldTitle.TextSize = 20
 worldTitle.TextXAlignment = Enum.TextXAlignment.Left; worldTitle.Parent = worldPage
 
-local cW1 = MakeCard(worldPage, "MINERIO / ITENS", 0, 40, 288, 260)
+local cW1 = MakeCard(worldPage, "MINERIO / ITENS", 0, 40, 288, 300)
 AddRowSwitch(cW1, "ESP Minerio", "Veios", 28, Config.ESP_Ores, function(v) Config.ESP_Ores = v end)
 AddRowSlider(cW1, "Dist. Max Minerio", 60, 100, 2000, Config.MaxOreDist, 0, function(v) Config.MaxOreDist = v end)
-AddRowSwitch(cW1, "ESP Dinheiro", "Bolsa / cash", 100, Config.ESP_Money, function(v) Config.ESP_Money = v end)
+AddRowSwitch(cW1, "ESP Dinheiro", "MoneyBag / cash", 100, Config.ESP_Money, function(v) Config.ESP_Money = v end)
 AddRowSlider(cW1, "Dist. Max Dinheiro", 132, 100, 1500, Config.MaxMoneyDist, 0, function(v) Config.MaxMoneyDist = v end)
-AddRowSwitch(cW1, "ESP Item Chao", "Melancia / loot", 172, Config.ESP_Loot, function(v) Config.ESP_Loot = v end)
-AddRowSlider(cW1, "Dist. Max Item", 204, 100, 1500, Config.MaxLootDist, 0, function(v) Config.MaxLootDist = v end)
+AddRowSwitch(cW1, "ESP Bounty", "BountyBag", 172, Config.ESP_Bounty, function(v) Config.ESP_Bounty = v end)
+AddRowSlider(cW1, "Dist. Max Bounty", 204, 100, 1500, Config.MaxBountyDist, 0, function(v) Config.MaxBountyDist = v end)
+AddRowSwitch(cW1, "ESP Item Chao", "Pelos / dentes / carnes / loot", 244, Config.ESP_Loot, function(v) Config.ESP_Loot = v end)
+AddRowSlider(cW1, "Dist. Max Item", 274, 100, 1500, Config.MaxLootDist, 0, function(v) Config.MaxLootDist = v end)
 
 local cW2 = MakeCard(worldPage, "THUNDERSTRUCK / RADAR", 300, 40, 288, 260)
 AddRowSwitch(cW2, "Thunderstruck", "⚡ Evento raro", 28, Config.ESP_Thunder, function(v) Config.ESP_Thunder = v end)
@@ -2115,7 +2238,7 @@ AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v)
 AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
 AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
 
-local cW3 = MakeCard(worldPage, "PROPS / EXPLOSIVOS", 0, 316, 288, 140)
+local cW3 = MakeCard(worldPage, "PROPS / EXPLOSIVOS", 0, 356, 288, 140)
 AddRowSwitch(cW3, "ESP Barris Explosivos", "Barrel / TNT / Bombs", 28, Config.ESP_Props, function(v) Config.ESP_Props = v end)
 AddRowSlider(cW3, "Dist. Max Prop", 62, 100, 2000, Config.MaxPropDist, 0, function(v) Config.MaxPropDist = v end)
 
@@ -2147,7 +2270,7 @@ AddRowSwitch(cM3, "Aim Assist", "Suaviza mira no alvo", 64, Config.AimAssist, fu
 local diagPage = Pages["DIAG"]
 local diagTitle = Instance.new("TextLabel")
 diagTitle.Size = UDim2.new(1, -24, 0, 28); diagTitle.Position = UDim2.new(0, 12, 0, 4)
-diagTitle.BackgroundTransparency = 1; diagTitle.Text = "DIAGNOSTICO NPC"
+diagTitle.BackgroundTransparency = 1; diagTitle.Text = "DIAGNOSTICO NPC / LOOT"
 diagTitle.TextColor3 = Color3.fromRGB(245, 85, 95); diagTitle.Font = Enum.Font.GothamBlack; diagTitle.TextSize = 20
 diagTitle.TextXAlignment = Enum.TextXAlignment.Left; diagTitle.Parent = diagPage
 
@@ -2155,29 +2278,44 @@ local diagBox = Instance.new("TextBox")
 diagBox.Size = UDim2.new(1, -24, 0, 360); diagBox.Position = UDim2.new(0, 12, 0, 40)
 diagBox.BackgroundColor3 = Color3.fromRGB(18, 18, 22); diagBox.TextColor3 = Color3.fromRGB(235, 235, 240)
 diagBox.Font = Enum.Font.Code; diagBox.TextSize = 10; diagBox.TextWrapped = true
-diagBox.Text = "Clique em 'Escanear' para gerar o diagnostico."
+diagBox.Text = "Clique em 'NPC' ou 'Itens' para gerar o diagnostico."
 diagBox.Parent = diagPage
 Instance.new("UICorner", diagBox).CornerRadius = UDim.new(0, 6)
 
-local diagScan = Instance.new("TextButton")
-diagScan.Size = UDim2.new(0, 120, 0, 30); diagScan.Position = UDim2.new(0, 12, 0, 412)
-diagScan.BackgroundColor3 = Color3.fromRGB(45, 180, 100); diagScan.Text = "Escanear"
-diagScan.TextColor3 = Color3.fromRGB(255, 255, 255); diagScan.Font = Enum.Font.GothamBold; diagScan.TextSize = 11
-diagScan.AutoButtonColor = false; diagScan.Parent = diagPage
-Instance.new("UICorner", diagScan).CornerRadius = UDim.new(0, 6)
+local diagScanNPC = Instance.new("TextButton")
+diagScanNPC.Size = UDim2.new(0, 110, 0, 30); diagScanNPC.Position = UDim2.new(0, 12, 0, 412)
+diagScanNPC.BackgroundColor3 = Color3.fromRGB(45, 180, 100); diagScanNPC.Text = "Escanear NPC"
+diagScanNPC.TextColor3 = Color3.fromRGB(255, 255, 255); diagScanNPC.Font = Enum.Font.GothamBold; diagScanNPC.TextSize = 11
+diagScanNPC.AutoButtonColor = false; diagScanNPC.Parent = diagPage
+Instance.new("UICorner", diagScanNPC).CornerRadius = UDim.new(0, 6)
+
+local diagScanLoot = Instance.new("TextButton")
+diagScanLoot.Size = UDim2.new(0, 110, 0, 30); diagScanLoot.Position = UDim2.new(0, 130, 0, 412)
+diagScanLoot.BackgroundColor3 = Color3.fromRGB(200, 130, 30); diagScanLoot.Text = "Escanear Itens"
+diagScanLoot.TextColor3 = Color3.fromRGB(255, 255, 255); diagScanLoot.Font = Enum.Font.GothamBold; diagScanLoot.TextSize = 11
+diagScanLoot.AutoButtonColor = false; diagScanLoot.Parent = diagPage
+Instance.new("UICorner", diagScanLoot).CornerRadius = UDim.new(0, 6)
 
 local diagCopy = Instance.new("TextButton")
-diagCopy.Size = UDim2.new(0, 120, 0, 30); diagCopy.Position = UDim2.new(0, 140, 0, 412)
+diagCopy.Size = UDim2.new(0, 110, 0, 30); diagCopy.Position = UDim2.new(0, 248, 0, 412)
 diagCopy.BackgroundColor3 = Color3.fromRGB(50, 115, 185); diagCopy.Text = "Copiar"
 diagCopy.TextColor3 = Color3.fromRGB(255, 255, 255); diagCopy.Font = Enum.Font.GothamBold; diagCopy.TextSize = 11
 diagCopy.AutoButtonColor = false; diagCopy.Parent = diagPage
 Instance.new("UICorner", diagCopy).CornerRadius = UDim.new(0, 6)
 
 local diagLast = ""
-diagScan.MouseButton1Click:Connect(function()
+diagScanNPC.MouseButton1Click:Connect(function()
     task.spawn(function()
         task.wait(0.3)
         diagLast = DiagnoseNPCs()
+        diagBox.Text = diagLast
+        print(diagLast)
+    end)
+end)
+diagScanLoot.MouseButton1Click:Connect(function()
+    task.spawn(function()
+        task.wait(0.3)
+        diagLast = DiagnoseDropped()
         diagBox.Text = diagLast
         print(diagLast)
     end)
@@ -2213,6 +2351,7 @@ local colorKeys = {
     { key = "Ore", label = "Minerio" },
     { key = "Loot", label = "Loot" },
     { key = "Money", label = "Dinheiro" },
+    { key = "Bounty", label = "Bounty" },
     { key = "Prop", label = "Prop Explosivo" },
     { key = "ChamsFill", label = "Chams" },
     { key = "Box", label = "Box" },
@@ -2513,4 +2652,4 @@ _G._ChinonKill[PLACE_ID] = function()
 end
 
 SetTWWVisible(true)
-print("[CHINON HUB] TWW v9.5 carregado. RightControl alterna TWW <-> Hub.")
+print("[CHINON HUB] TWW v9.6 carregado. RightControl alterna TWW <-> Hub.")
