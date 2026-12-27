@@ -1,6 +1,6 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v10.0 — NPC classifier invertido (vendor-first), loot whitelist, ores expandidos, auto mine.
--- Base: v9.6 + correções estruturais.
+-- CHINON HUB v11.0 — Aimbot lock em NPCs hostis (inclui lojista armado), toggle CTRL real,
+-- auto mine com pathfinding + teleport opcional + filtro de pickaxe + hide empty veins.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -14,6 +14,7 @@ local UIS        = game:GetService("UserInputService")
 local Lighting   = game:GetService("Lighting")
 local CS         = game:GetService("CollectionService")
 local HttpSvc    = game:GetService("HttpService")
+local PathSvc    = game:GetService("PathfindingService")
 local LP         = Players.LocalPlayer
 local Workspace  = game:GetService("Workspace")
 
@@ -64,11 +65,15 @@ local Config = {
     SilentAim        = false,
     AimAssist        = false,
 
-    -- Auto Mine
-    AutoMine         = false,
-    AutoMineRadius   = 120,
-    AutoMineOreTypes = { Copper = true, Zinc = true, Iron = true, Silver = true, Gold = true, Quartz = true, Coal = true },
-    AutoMineMoveTimeout = 6.0,
+    -- Auto Mine (absorvido da imagem 2)
+    AutoMine              = false,
+    AutoMineMode          = "pathfind",   -- "pathfind" | "walk" | "teleport"
+    AutoMineRadius        = 800,
+    AutoMineOreTypes      = { Copper = true, Zinc = true, Iron = true, Silver = true, Gold = true, Quartz = true, Coal = true, Limestone = true },
+    AutoMineIgnorePickaxe = false,
+    AutoMineHideEmpty     = true,
+    AutoMineMoveTimeout   = 6.0,
+    AutoMineTeleportCooldown = 0.5,
 
     Colors = {
         TeamColorEnabled = true,
@@ -129,6 +134,7 @@ local Config = {
     AimbotPlayers      = true,
     AimbotAnimals      = false,
     AimbotNPC          = true,
+    AimbotHostileNPCOnly = true,   -- mira só em NPC que representa ameaça
 
     RadarEnabled       = true,
     RadarSize          = 160,
@@ -244,7 +250,7 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- MÓDULOS EXTRAS (stamina, fall, weapon attrs)
+-- MÓDULOS EXTRAS
 -- ============================================================
 task.spawn(function()
     while LP.Parent do
@@ -576,7 +582,7 @@ local function RemoveHighlight(model)
 end
 
 -- ============================================================
--- SCANNERS — NPC CLASSIFIER INVERTIDO (vendor-first)
+-- SCANNERS — NPC HOSTIL (inclui lojista armado)
 -- ============================================================
 local PlayerModelCache = {}
 local AnimalCache      = {}
@@ -597,7 +603,6 @@ local ANIMAL_KEYWORDS = {
     "scorpion", "armadillo", "panther", "jaguar", "tiger", "lion",
 }
 
--- Nomes de lojistas/vendors conhecidos da wiki (Civilian jobs)
 local VENDOR_NAME_HINTS = {
     "shopkeeper", "vendor", "merchant", "store", "generalstore", "gunsmith",
     "blacksmith", "bartender", "banker", "teller", "stable", "horse",
@@ -605,7 +610,6 @@ local VENDOR_NAME_HINTS = {
     "butcher", "tailor", "carpenter", "farmer", "miner",
 }
 
--- Palavras que indicam NPC combativo (bandido, lei, exército)
 local COMBAT_NPC_HINTS = {
     "bandit", "outlaw", "enemy", "hostile", "soldier", "gunman",
     "shooter", "combat", "merc", "boss", "mob", "robber", "criminal",
@@ -671,69 +675,101 @@ end
 
 local lastNPCPos = {}
 
--- Classificação invertida: primeiro vendor, depois combat, fallback civilian
+-- Classificação: hostil = pode me matar (arma + facção OU movimento agressivo OU lojista armado)
 local function classifyNPC(model, hum)
     local nameLower = string.lower(model.Name)
     local displayLower = string.lower(tostring(hum.DisplayName or ""))
 
-    -- 1) VENDOR: prompt de loja OU nome conhecido de lojista
-    if hasVendorPrompt(model) then
-        return "vendor", true
-    end
+    local isVendorPrompt = hasVendorPrompt(model)
+    local isVendorName = false
     for _, kw in ipairs(VENDOR_NAME_HINTS) do
         if nameLower:find(kw, 1, true) or displayLower:find(kw, 1, true) then
-            return "vendor", true
+            isVendorName = true
+            break
         end
     end
+    local isVendor = isVendorPrompt or isVendorName
 
-    -- 2) COMBAT: arma + keywords de combate OU tag de facção
     local hasWeapon = hasWeaponChild(model)
-    if hasWeapon then
-        for _, kw in ipairs(COMBAT_NPC_HINTS) do
-            if nameLower:find(kw, 1, true) or displayLower:find(kw, 1, true) then
-                return "combat", true
-            end
+
+    -- Hostil se: tem arma + (keyword de combate OU tag de facção OU atributo Hostile)
+    local isCombatKeyword = false
+    for _, kw in ipairs(COMBAT_NPC_HINTS) do
+        if nameLower:find(kw, 1, true) or displayLower:find(kw, 1, true) then
+            isCombatKeyword = true
+            break
         end
     end
 
-    -- 3) Tags de CollectionService
+    local isCombatTag = false
     for _, tag in ipairs(CS:GetTags(model)) do
         local lt = string.lower(tag)
-        if lt:find("vendor") or lt:find("shop") or lt:find("merchant") then
-            return "vendor", true
-        end
         for _, kw in ipairs(COMBAT_NPC_HINTS) do
-            if lt:find(kw, 1, true) then return "combat", true end
+            if lt:find(kw, 1, true) then isCombatTag = true; break end
         end
+        if isCombatTag then break end
     end
 
-    -- 4) Atributos explícitos
-    if model:GetAttribute("IsVendor") == true or model:GetAttribute("Vendor") == true then
-        return "vendor", true
-    end
-    if model:GetAttribute("IsAI") == true or model:GetAttribute("Hostile") == true or model:GetAttribute("IsEnemy") == true then
-        return "combat", true
-    end
+    local isHostileAttr = model:GetAttribute("Hostile") == true
+        or model:GetAttribute("IsEnemy") == true
+        or model:GetAttribute("IsAI") == true
 
-    -- 5) Movimento: NPC que anda e não é vendor provavelmente é combativo ou civil
+    -- Movimento: NPC que anda em direção ao jogador ou rápido é ameaça
     local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
     local moving = false
+    local movingTowardMe = false
     if root then
         local pos = root.Position
         local last = lastNPCPos[model]
         lastNPCPos[model] = pos
-        if last and (pos - last).Magnitude > 0.5 then moving = true end
+        if last and (pos - last).Magnitude > 0.5 then
+            moving = true
+            local myPos = MyPos()
+            local toMe = (myPos - pos)
+            local vel = (pos - last)
+            if toMe.Magnitude > 1 and vel.Magnitude > 0.1 then
+                local dot = toMe.Unit:Dot(vel.Unit)
+                if dot > 0.3 then movingTowardMe = true end
+            end
+        end
     end
 
-    -- 6) Fallback: civilian (não marcado como IA, mas visível se ESP_NPC)
-    return "civilian", moving
+    -- Decisão final de hostilidade:
+    -- 1) Lojista COM arma = hostil (lojista que saca arma atira)
+    -- 2) Combat keyword + arma = hostil
+    -- 3) Combat tag = hostil
+    -- 4) Hostile attr = hostil
+    -- 5) Movendo em direção ao jogador + arma = hostil
+    local hostile = false
+    if isVendor and hasWeapon then
+        hostile = true
+    elseif isCombatKeyword and hasWeapon then
+        hostile = true
+    elseif isCombatTag then
+        hostile = true
+    elseif isHostileAttr then
+        hostile = true
+    elseif movingTowardMe and hasWeapon then
+        hostile = true
+    end
+
+    -- Classificação para ESP/aimbot
+    local class
+    if hostile then
+        class = "combat"
+    elseif isVendor then
+        class = "vendor"
+    else
+        class = "civilian"
+    end
+
+    return class, hostile, isVendor, hasWeapon, movingTowardMe
 end
 
 -- ============================================================
--- LOOT WHITELIST (nomes exatos + categorias)
+-- LOOT WHITELIST
 -- ============================================================
 local LOOT_WHITELIST = {
-    -- Money / Gold
     ["MoneyBag"] = "money",
     ["Money_Bag"] = "money",
     ["CashBag"] = "money",
@@ -743,24 +779,20 @@ local LOOT_WHITELIST = {
     ["GoldBar"] = "goldbar",
     ["Gold_Bar"] = "goldbar",
     ["GoldNugget"] = "goldbar",
-    -- Bounty
     ["BountyBag"] = "bounty",
     ["Bounty_Bag"] = "bounty",
     ["Bounty"] = "bounty",
-    -- Loot bags
     ["LootBag"] = "bag",
     ["Loot_Bag"] = "bag",
     ["Pouch"] = "bag",
     ["Sack"] = "bag",
     ["Arch_SackSimple"] = "bag",
     ["RolledUpSleepingBag"] = "bag",
-    -- Containers / registradoras / cofres
     ["CashRegister"] = "register",
     ["GearChest"] = "chest",
     ["Chest"] = "chest",
     ["Safe"] = "safe",
     ["Lockbox"] = "safe",
-    -- Animal drops
     ["Hide"] = "hide",
     ["Pelt"] = "hide",
     ["Fur"] = "hide",
@@ -771,7 +803,6 @@ local LOOT_WHITELIST = {
     ["Antler"] = "tooth",
     ["Meat"] = "meat",
     ["Venison"] = "meat",
-    -- Ores dropados
     ["CopperOre"] = "ore",
     ["ZincOre"] = "ore",
     ["IronOre"] = "ore",
@@ -779,15 +810,14 @@ local LOOT_WHITELIST = {
     ["GoldOre"] = "ore",
     ["QuartzOre"] = "ore",
     ["CoalOre"] = "ore",
+    ["LimestoneOre"] = "ore",
     ["Ore"] = "ore",
     ["Nugget"] = "ore",
-    -- Gems
     ["Ruby"] = "gem",
     ["Emerald"] = "gem",
     ["Sapphire"] = "gem",
     ["Diamond"] = "gem",
     ["UncutRuby"] = "gem",
-    -- Food / supply
     ["Watermelon"] = "food",
     ["Apple"] = "food",
     ["Banana"] = "food",
@@ -801,7 +831,6 @@ local LOOT_WHITELIST = {
     ["Tonic"] = "supply",
 }
 
--- Keywords de fallback (só usados se o nome exato não bater)
 local LOOT_KEYWORD_FALLBACK = {
     money = { "moneybag", "cashbag", "coinpurse", "goldpile", "goldbar" },
     bounty = { "bountybag" },
@@ -812,7 +841,7 @@ local LOOT_KEYWORD_FALLBACK = {
     hide = { "hide", "pelt", "fur" },
     tooth = { "tooth", "fang", "claw", "horn", "antler" },
     meat = { "meat", "venison" },
-    ore = { "copperore", "zinclore", "zincore", "ironore", "silverore", "goldore", "quartzore", "coalore" },
+    ore = { "copperore", "zincore", "ironore", "silverore", "goldore", "quartzore", "coalore", "limestoneore" },
     gem = { "ruby", "emerald", "sapphire", "diamond" },
     food = { "watermelon", "apple", "banana", "berry" },
     supply = { "ammo", "bullet", "dynamite", "powder", "herb", "whiskey", "tonic" },
@@ -919,17 +948,18 @@ local function scanNPCs()
         if not hum then return end
         if Players:FindFirstChild(model.Name) then return end
 
-        local cls, flag = classifyNPC(model, hum)
+        local cls, hostile, isVendor, hasWeapon, movingToward = classifyNPC(model, hum)
         NPCCache[model] = {
             hp = hum.Health, maxHp = hum.MaxHealth or 0,
             name = model.Name,
             displayName = hum.DisplayName or model.Name,
-            class = cls,          -- "vendor" | "combat" | "civilian"
-            isAI = (cls == "combat"),
-            isVendor = (cls == "vendor"),
-            vendor = (cls == "vendor"),
-            hasWeapon = hasWeaponChild(model),
-            moving = flag,
+            class = cls,
+            isAI = hostile,
+            isVendor = isVendor,
+            hostile = hostile,
+            vendor = isVendor,
+            hasWeapon = hasWeapon,
+            movingToward = movingToward,
         }
     end
     if NPCRoot then
@@ -946,11 +976,10 @@ local function scanNPCs()
     end
 end
 
--- Minérios: Copper, Zinc, Iron, Silver, Gold, Quartz, Coal + gemas
 local ORE_KEYWORDS = {
     "copper", "zinc", "iron", "silver", "gold", "quartz", "coal",
-    "ruby", "emerald", "sapphire", "diamond", "gem", "ore", "nugget",
-    "limestone",
+    "limestone", "ruby", "emerald", "sapphire", "diamond", "gem",
+    "ore", "nugget",
 }
 
 local function scanOres()
@@ -974,14 +1003,14 @@ local function scanOres()
                         local attr = model:GetAttribute("OreRemaining") or model:GetAttribute("Remaining")
                         if type(attr) == "number" then remaining = attr end
                     end
-                    -- Fallback: verificar mesh nomeado (CopperOre, ZincOre, etc.)
+                    -- Fallback: mesh nomeado (CopperOre, ZincOre, etc.)
                     if remaining == 1 and not depleted then
                         for _, d in ipairs(model:GetDescendants()) do
                             if d:IsA("MeshPart") or d:IsA("BasePart") then
                                 local dn = string.lower(d.Name)
                                 for _, kw in ipairs(ORE_KEYWORDS) do
                                     if dn:find(kw, 1, true) then
-                                        remaining = 2 -- assume não esgotado
+                                        remaining = 2
                                         break
                                     end
                                 end
@@ -1009,7 +1038,6 @@ local function scanDropped()
         seen[obj] = true
         if isDescendantOfCharacterOrTool(obj) then return end
         if obj:FindFirstChildOfClass("Humanoid") or obj:FindFirstChildOfClass("VehicleSeat") then return end
-        local ln = string.lower(obj.Name)
         local hasPrompt = obj:FindFirstChildOfClass("ProximityPrompt") ~= nil
             or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
         local hasClick = obj:FindFirstChildOfClass("ClickDetector") ~= nil
@@ -1116,14 +1144,17 @@ task.spawn(function() while LP.Parent do pcall(scanProps); task.wait(2.5) end en
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- AUTO MINE
+-- AUTO MINE (pathfind + teleport opcional + filtro)
 -- ============================================================
 local autoMineState = {
     active = false,
     target = nil,
-    lastMove = 0,
-    stuckTimer = 0,
+    path = nil,
+    waypoints = nil,
+    wpIdx = 1,
     lastPos = nil,
+    stuckTimer = 0,
+    lastTeleport = 0,
 }
 
 local function pickAutoMineTarget()
@@ -1131,18 +1162,21 @@ local function pickAutoMineTarget()
     local best, bestDist = nil, Config.AutoMineRadius
     for model, info in pairs(OreCache) do
         if model.Parent and info.bp and info.bp.Parent then
-            local oreLower = string.lower(info.oreType)
-            local allowed = false
-            for oreKey, enabled in pairs(Config.AutoMineOreTypes) do
-                if enabled and oreLower:find(string.lower(oreKey), 1, true) then
-                    allowed = true
-                    break
+            -- Hide empty veins
+            if not (Config.AutoMineHideEmpty and info.remaining <= 0) then
+                local oreLower = string.lower(info.oreType)
+                local allowed = false
+                for oreKey, enabled in pairs(Config.AutoMineOreTypes) do
+                    if enabled and oreLower:find(string.lower(oreKey), 1, true) then
+                        allowed = true
+                        break
+                    end
                 end
-            end
-            if allowed then
-                local dist = (info.bp.Position - my).Magnitude
-                if dist < bestDist and dist > 4 then -- não pegar o que está embaixo
-                    best, bestDist = model, dist
+                if allowed then
+                    local dist = (info.bp.Position - my).Magnitude
+                    if dist < bestDist and dist > 4 then
+                        best, bestDist = model, dist
+                    end
                 end
             end
         end
@@ -1150,10 +1184,32 @@ local function pickAutoMineTarget()
     return best, bestDist
 end
 
+local function buildPath(targetPos)
+    local char = LP.Character
+    if not char then return nil end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    local path = PathSvc:CreatePath({
+        AgentRadius = 2.0,
+        AgentHeight = 5.0,
+        AgentCanJump = true,
+        WaypointSpacing = 4,
+    })
+    local ok, err = pcall(function()
+        path:ComputeAsync(root.Position, targetPos)
+    end)
+    if not ok or path.Status ~= Enum.PathStatus.Success then
+        return nil
+    end
+    return path
+end
+
 local function autoMineStep()
     if not Config.AutoMine then
         autoMineState.active = false
         autoMineState.target = nil
+        autoMineState.path = nil
+        autoMineState.waypoints = nil
         return
     end
 
@@ -1170,8 +1226,19 @@ local function autoMineStep()
         local target, dist = pickAutoMineTarget()
         if target then
             autoMineState.target = target
+            autoMineState.path = nil
+            autoMineState.waypoints = nil
+            autoMineState.wpIdx = 1
             autoMineState.stuckTimer = 0
             autoMineState.lastPos = root.Position
+            -- Se teleport mode, teleporta direto
+            if Config.AutoMineMode == "teleport" then
+                local info = OreCache[target]
+                if info and info.bp and now - autoMineState.lastTeleport >= Config.AutoMineTeleportCooldown then
+                    root.CFrame = CFrame.new(info.bp.Position + Vector3.new(0, 3, 0))
+                    autoMineState.lastTeleport = now
+                end
+            end
         else
             autoMineState.target = nil
             hum:Move(Vector3.new(0, 0, 0), false)
@@ -1191,26 +1258,64 @@ local function autoMineStep()
     local dist = (targetPos - myPos).Magnitude
 
     if dist <= 6 then
-        -- Perto o suficiente: parar e "minerar" (interagir via prompt se existir)
+        -- Perto: parar e minerar
         hum:Move(Vector3.new(0, 0, 0), false)
-        -- Tentar acionar ProximityPrompt de mineração
         local prompt = target:FindFirstChildWhichIsA("ProximityPrompt", true)
         if prompt then
             pcall(function() prompt:InputHoldBegin() end)
         end
-        -- Se o nó não tem mais info.remaining > 1 ou sumiu, limpar alvo
         if not OreCache[target] or OreCache[target].remaining <= 0 then
             autoMineState.target = nil
+            autoMineState.path = nil
+            autoMineState.waypoints = nil
         end
-    else
-        -- Mover até o alvo
-        hum:MoveTo(targetPos)
-        autoMineState.lastMove = now
+        return
+    end
 
-        -- Detecção de stuck: se não moveu em 2s, pular alvo
+    -- Modo teleport
+    if Config.AutoMineMode == "teleport" then
+        if now - autoMineState.lastTeleport >= Config.AutoMineTeleportCooldown then
+            root.CFrame = CFrame.new(targetPos + Vector3.new(0, 3, 0))
+            autoMineState.lastTeleport = now
+        end
+        return
+    end
+
+    -- Modo pathfind
+    if Config.AutoMineMode == "pathfind" then
+        if not autoMineState.path or autoMineState.path.Status ~= Enum.PathStatus.Success then
+            autoMineState.path = buildPath(targetPos)
+            if autoMineState.path then
+                autoMineState.waypoints = autoMineState.path:GetWaypoints()
+                autoMineState.wpIdx = 1
+            else
+                -- Fallback: MoveTo direto
+                hum:MoveTo(targetPos)
+                return
+            end
+        end
+
+        local wps = autoMineState.waypoints
+        if wps and autoMineState.wpIdx <= #wps then
+            local wp = wps[autoMineState.wpIdx]
+            if wp.Action == Enum.PathWaypointAction.Jump then
+                hum.Jump = true
+            end
+            hum:MoveTo(wp.Position)
+            if (wp.Position - myPos).Magnitude < 3 then
+                autoMineState.wpIdx = autoMineState.wpIdx + 1
+            end
+        else
+            -- Chegou ao fim do path, MoveTo direto
+            hum:MoveTo(targetPos)
+        end
+
+        -- Stuck detection
         if autoMineState.lastPos and (myPos - autoMineState.lastPos).Magnitude < 1 then
-            autoMineState.stuckTimer = autoMineState.stuckTimer + 0.5
-            if autoMineState.stuckTimer > 2.0 then
+            autoMineState.stuckTimer = autoMineState.stuckTimer + 0.25
+            if autoMineState.stuckTimer > 3.0 then
+                autoMineState.path = nil
+                autoMineState.waypoints = nil
                 autoMineState.target = nil
                 autoMineState.stuckTimer = 0
             end
@@ -1218,12 +1323,26 @@ local function autoMineStep()
             autoMineState.stuckTimer = 0
         end
         autoMineState.lastPos = myPos
+        return
     end
+
+    -- Modo walk (MoveTo direto)
+    hum:MoveTo(targetPos)
+    if autoMineState.lastPos and (myPos - autoMineState.lastPos).Magnitude < 1 then
+        autoMineState.stuckTimer = autoMineState.stuckTimer + 0.25
+        if autoMineState.stuckTimer > 2.0 then
+            autoMineState.target = nil
+            autoMineState.stuckTimer = 0
+        end
+    else
+        autoMineState.stuckTimer = 0
+    end
+    autoMineState.lastPos = myPos
 end
 
 task.spawn(function()
     while LP.Parent do
-        task.wait(0.25)
+        task.wait(0.2)
         if Config.AutoMine then
             pcall(autoMineStep)
         end
@@ -1235,7 +1354,7 @@ end)
 -- ============================================================
 local function DiagnoseNPCs()
     local lines = {}
-    table.insert(lines, "=== CHINON NPC DIAG v10 ===")
+    table.insert(lines, "=== CHINON NPC DIAG v11 ===")
     table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
     table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
 
@@ -1255,10 +1374,9 @@ local function DiagnoseNPCs()
         seen[model] = true
         local hum = model:FindFirstChildOfClass("Humanoid")
         if not hum then return end
-        local root = model:FindFirstChild("HumanoidRootPart") or safeBasePart(model)
         local weapon = hasWeaponChild(model)
         local prompt = hasVendorPrompt(model)
-        local cls, flag = classifyNPC(model, hum)
+        local cls, hostile, isVendor, hasW, movingToward = classifyNPC(model, hum)
         local attrs = {}
         for k, v in pairs(model:GetAttributes()) do
             if type(v) ~= "table" and type(v) ~= "Instance" then
@@ -1268,9 +1386,10 @@ local function DiagnoseNPCs()
         local tags = CS:GetTags(model)
         local dn = hum and hum.DisplayName or "nil"
         table.insert(lines, string.format(
-            "[%s] %s | display=%s | class=%s | weapon=%s prompt=%s | attrs={%s} | tags={%s} | parent=%s",
+            "[%s] %s | display=%s | class=%s hostile=%s vendor=%s weapon=%s prompt=%s toward=%s | attrs={%s} | tags={%s} | parent=%s",
             parentName, model.Name, dn, cls,
-            tostring(weapon), tostring(prompt),
+            tostring(hostile), tostring(isVendor),
+            tostring(weapon), tostring(prompt), tostring(movingToward),
             table.concat(attrs, ","), table.concat(tags, ","),
             model.Parent and model.Parent:GetFullName() or "nil"
         ))
@@ -1294,7 +1413,7 @@ end
 
 local function DiagnoseDropped()
     local lines = {}
-    table.insert(lines, "=== CHINON LOOT DIAG v10 ===")
+    table.insert(lines, "=== CHINON LOOT DIAG v11 ===")
     table.insert(lines, "PlaceId: " .. tostring(game.PlaceId))
     table.insert(lines, "Tempo: " .. os.date("%H:%M:%S"))
 
@@ -1345,7 +1464,7 @@ local function DiagnoseDropped()
 end
 
 -- ============================================================
--- AIMBOT
+-- AIMBOT (mira em hostis: arma + facção OU lojista armado)
 -- ============================================================
 local function isAimbotKeyDown()
     if Config.AimbotKey == "MouseButton2" then
@@ -1396,8 +1515,12 @@ local function FindAimTarget()
     end
     if Config.AimbotNPC then
         for npc, info in pairs(NPCCache) do
-            if npc.Parent and info.hp > 0 and info.isAI and not info.isVendor then
-                consider(npc)
+            if npc.Parent and info.hp > 0 then
+                -- Se HostileNPCOnly: mira em hostile (arma + facção OU lojista armado)
+                -- Se não: mira em qualquer NPC (inclui vendor passivo)
+                if (not Config.AimbotHostileNPCOnly) or info.hostile then
+                    consider(npc)
+                end
             end
         end
     end
@@ -1818,14 +1941,14 @@ local function RenderESP()
                     local show = false
                     local col = rgb(C.NPC)
                     local prefix = "[NPC] "
-                    if info.isVendor then
-                        show = Config.ESP_NPC -- vendors aparecem se ESP_NPC ligado
-                        col = rgb(C.Vendor)
-                        prefix = "[VENDOR] "
-                    elseif info.isAI then
+                    if info.hostile then
                         show = Config.ESP_NPCAI
                         col = rgb(C.NPCAI)
-                        prefix = "[IA] "
+                        prefix = "[HOSTIL] "
+                    elseif info.isVendor then
+                        show = Config.ESP_NPC
+                        col = rgb(C.Vendor)
+                        prefix = "[VENDOR] "
                     else
                         show = Config.ESP_NPC
                         col = rgb(C.NPC)
@@ -2104,7 +2227,6 @@ local function RenderESP()
             end
         end
 
-        -- Limpar drawings de entidades que saíram da tela/frame
         for obj, d in pairs(drawings) do
             if not seenFrame[obj] then
                 HideEntityDrawings(d)
@@ -2124,15 +2246,33 @@ end
 RunService:BindToRenderStep("ChinonESP", Enum.RenderPriority.Camera.Value + 1, RenderESP)
 
 -- ============================================================
--- EXPORTS
+-- EXPORTS + TOGGLE CTRL DIREITO
 -- ============================================================
 _G._ChinonTWW_OpenMenu = function()
-    -- UI do TWW é gerenciada pelo hub; aqui só garante que o script está vivo
+    -- Hub gerencia UI; TWW só garante que está vivo
 end
 
 _G._ChinonTWW_SetVisible = function(v)
-    -- TWW não tem UI própria neste build; o hub controla visibilidade
+    -- TWW não tem UI própria; visibilidade é do Hub
 end
+
+-- Toggle real: CTRL direito alterna TWW <-> Hub
+-- O Hub chama _G._ChinonHub_SwitchToHub quando CTRL é pressionado
+-- Aqui registramos o listener no lado TWW para esconder o Hub e mostrar TWW (que é só overlay)
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.RightControl then
+        -- Alterna: se Hub está visível, esconde; se não, mostra
+        -- O Hub expõe _G._ChinonHub_SetVisible
+        if _G._ChinonHub_SetVisible then
+            -- Verifica estado atual via Main.Visible? Não temos acesso direto.
+            -- Solução: Hub registra _G._ChinonHub_Toggle
+            if _G._ChinonHub_Toggle then
+                pcall(_G._ChinonHub_Toggle)
+            end
+        end
+    end
+end)
 
 _G._ChinonKill = _G._ChinonKill or {}
 _G._ChinonKill[PLACE_ID] = function()
@@ -2163,4 +2303,4 @@ _G._ChinonKill[PLACE_ID] = function()
     print("[CHINON HUB] TWW kill executado.")
 end
 
-print("[CHINON HUB] TWW v10.0 carregado. NPC classifier invertido, loot whitelist, auto mine ativo.")
+print("[CHINON HUB] TWW v11.0 carregado. Aimbot hostil (inclui lojista armado), toggle CTRL, auto mine pathfind/teleport.")
