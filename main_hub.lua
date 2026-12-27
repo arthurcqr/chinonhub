@@ -1,15 +1,13 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores
--- CHINON HUB v10.3 — Loader + Spy Reader + Kill + Toggle flutuante.
--- ===== REGRA DE OURO (NÃO QUEBRAR) =====
--- 1) ENQUANTO O LOADER ESTIVER VISÍVEL, NENHUM SCRIPT DE JOGO RODA.
--- 2) AO APERTAR "CARREGAR", O LOADER SE ESCONDE E O SCRIPT ESCOLHIDO ASSUME.
--- 3) VOLTAR AO LOADER NA MESMA EXECUÇÃO: SOMENTE via Config -> "HUB (Kill Script)".
---    Isso dá kill no script rodado, mantém o loader aberto, não recarrega nada.
--- 4) FUTURO SISTEMA DE KEY: estado em _G._ChinonLoaderState.
+-- CHINON HUB v10.4 — Loader + Spy Reader + Kill + Open + status carregado + regra de ouro.
+-- ===== REGRA DE OURO =====
+-- 1) Loader visível => TWW pausado/limpo (active=false, sem ESP/aimbot na tela).
+-- 2) Carregar/Open esconde o loader e ativa o TWW (se houver script carregado).
+-- 3) Voltar ao loader: F1 / CTRL / Descarregar / Config -> HUB (Kill Script).
+-- 4) Botão Open só funciona se o script estiver carregado.
 -- ========================================
 
 local Players    = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local UIS        = game:GetService("UserInputService")
 local HttpSvc    = game:GetService("HttpService")
 local MktSvc     = game:GetService("MarketplaceService")
@@ -67,7 +65,6 @@ local Registry = {
     },
 }
 
--- ESTADO PERSISTENTE DO LOADER
 _G._ChinonLoaderState = _G._ChinonLoaderState or {
     activeEntry = nil,
     loaderVisible = true,
@@ -76,8 +73,8 @@ _G._ChinonLoaderState = _G._ChinonLoaderState or {
 
 local loadedScripts = {}
 local loadingInProgress = {}
+local CardUI = {}
 
--- FORWARD DECLARATIONS (crítico: antes de qualquer callback)
 local refreshSpyUI
 local SetHubVisible
 
@@ -117,6 +114,7 @@ local function KillEntry(entry, silent)
         okKill = ok
         if not ok and not silent then print("[CHINON HUB] Kill erro (" .. entry.name .. "): " .. tostring(err)) end
     end
+    if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
     loadedScripts[entry.name] = nil
     loadingInProgress[entry.name] = nil
     if _G._ChinonLoaderState.activeEntry == entry.name then
@@ -308,7 +306,9 @@ local Theme = {
     accent    = Color3.fromRGB(230, 45, 55),
     accentDim = Color3.fromRGB(140, 28, 36),
     green     = Color3.fromRGB(45, 180, 100),
+    greenDark = Color3.fromRGB(25, 110, 65),
     blue      = Color3.fromRGB(50, 115, 185),
+    grayBtn   = Color3.fromRGB(38, 38, 46),
 }
 
 local playerGui = LP:WaitForChild("PlayerGui")
@@ -471,10 +471,16 @@ local cardY = 64
 for i, entry in ipairs(Registry) do
     local card = MakeCard(jogosPage, entry.name, 0, cardY, 560, 110)
     local tagLbl = Instance.new("TextLabel")
-    tagLbl.Size = UDim2.new(1, -24, 0, 14); tagLbl.Position = UDim2.new(0, 12, 0, 30)
+    tagLbl.Size = UDim2.new(1, -160, 0, 14); tagLbl.Position = UDim2.new(0, 12, 0, 30)
     tagLbl.BackgroundTransparency = 1; tagLbl.Text = entry.tag
     tagLbl.TextColor3 = Theme.textMute; tagLbl.Font = Enum.Font.Gotham; tagLbl.TextSize = 10
     tagLbl.TextXAlignment = Enum.TextXAlignment.Left; tagLbl.Parent = card
+
+    local statusLbl = Instance.new("TextLabel")
+    statusLbl.Size = UDim2.new(0, 130, 0, 16); statusLbl.Position = UDim2.new(1, -142, 0, 8)
+    statusLbl.BackgroundTransparency = 1; statusLbl.Text = "○ OFF"
+    statusLbl.TextColor3 = Theme.textMute; statusLbl.Font = Enum.Font.GothamBold; statusLbl.TextSize = 10
+    statusLbl.TextXAlignment = Enum.TextXAlignment.Right; statusLbl.Parent = card
 
     local loadBtn = Instance.new("TextButton")
     loadBtn.Size = UDim2.new(0, 120, 0, 28); loadBtn.Position = UDim2.new(0, 12, 0, 56)
@@ -482,17 +488,6 @@ for i, entry in ipairs(Registry) do
     loadBtn.TextColor3 = Color3.fromRGB(255, 255, 255); loadBtn.Font = Enum.Font.GothamBold; loadBtn.TextSize = 11
     loadBtn.AutoButtonColor = false; loadBtn.Parent = card
     Instance.new("UICorner", loadBtn).CornerRadius = UDim.new(0, 6)
-    loadBtn.MouseButton1Click:Connect(function()
-        local ok, err = RunScriptFor(entry, false)
-        if ok then
-            SetHubVisible(false, true)
-            if entry.placeId == game.PlaceId then
-                if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
-            end
-        else
-            print("[CHINON HUB] Falha ao carregar " .. entry.name .. ": " .. tostring(err))
-        end
-    end)
 
     local unloadBtn = Instance.new("TextButton")
     unloadBtn.Size = UDim2.new(0, 120, 0, 28); unloadBtn.Position = UDim2.new(0, 140, 0, 56)
@@ -500,6 +495,38 @@ for i, entry in ipairs(Registry) do
     unloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255); unloadBtn.Font = Enum.Font.GothamBold; unloadBtn.TextSize = 11
     unloadBtn.AutoButtonColor = false; unloadBtn.Parent = card
     Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 6)
+
+    local openBtn = Instance.new("TextButton")
+    openBtn.Size = UDim2.new(0, 100, 0, 28); openBtn.Position = UDim2.new(0, 268, 0, 56)
+    openBtn.BackgroundColor3 = Theme.grayBtn; openBtn.Text = "Open"
+    openBtn.TextColor3 = Theme.textMute; openBtn.Font = Enum.Font.GothamBold; openBtn.TextSize = 11
+    openBtn.AutoButtonColor = false; openBtn.Parent = card
+    Instance.new("UICorner", openBtn).CornerRadius = UDim.new(0, 6)
+
+    CardUI[entry.name] = { loadBtn = loadBtn, unloadBtn = unloadBtn, openBtn = openBtn, statusLbl = statusLbl }
+
+    loadBtn.MouseButton1Click:Connect(function()
+        if loadedScripts[entry.name] then
+            -- Já carregado: apenas abre o script (mesmo que o botão diga Carregado)
+            if _G._ChinonLoaderState.activeEntry == nil then
+                _G._ChinonLoaderState.activeEntry = entry.name
+            end
+            SetHubVisible(false, true)
+            if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
+            if entry.placeId == game.PlaceId and _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+            return
+        end
+        local ok, err = RunScriptFor(entry, false)
+        if ok then
+            _G._ChinonLoaderState.activeEntry = entry.name
+            SetHubVisible(false, true)
+            if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
+            if entry.placeId == game.PlaceId and _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+        else
+            print("[CHINON HUB] Falha ao carregar " .. entry.name .. ": " .. tostring(err))
+        end
+    end)
+
     unloadBtn.MouseButton1Click:Connect(function()
         KillEntry(entry, false)
         if _G._ChinonLoaderState.activeEntry == nil then
@@ -507,8 +534,41 @@ for i, entry in ipairs(Registry) do
         end
     end)
 
+    openBtn.MouseButton1Click:Connect(function()
+        if not loadedScripts[entry.name] then
+            print("[CHINON HUB] Open: script nao carregado (" .. entry.name .. ")")
+            return
+        end
+        _G._ChinonLoaderState.activeEntry = entry.name
+        SetHubVisible(false, true)
+        if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
+        if entry.placeId == game.PlaceId and _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
+    end)
+
     cardY = cardY + 122
 end
+
+local function updateAllCards()
+    for name, ui in pairs(CardUI) do
+        local isLoaded = loadedScripts[name] ~= nil
+        if isLoaded then
+            ui.loadBtn.Text = "Carregado"
+            ui.loadBtn.BackgroundColor3 = Theme.greenDark
+            ui.openBtn.BackgroundColor3 = Theme.blue
+            ui.openBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            ui.statusLbl.Text = "● CARREGADO"
+            ui.statusLbl.TextColor3 = Theme.green
+        else
+            ui.loadBtn.Text = "Carregar"
+            ui.loadBtn.BackgroundColor3 = Theme.green
+            ui.openBtn.BackgroundColor3 = Theme.grayBtn
+            ui.openBtn.TextColor3 = Theme.textMute
+            ui.statusLbl.Text = "○ OFF"
+            ui.statusLbl.TextColor3 = Theme.textMute
+        end
+    end
+end
+updateAllCards()
 
 -- SPY PAGE
 local spyPage = Pages["SPY"]
@@ -675,6 +735,7 @@ backBtn.MouseButton1Click:Connect(function()
     end
     _G._ChinonLoaderState.activeEntry = nil
     SetHubVisible(true, false)
+    updateAllCards()
     print("[CHINON HUB] Voltou ao loader (script morto, loader aberto).")
 end)
 
@@ -704,12 +765,13 @@ SetHubVisible = function(v, fromScriptLoad)
     if v then
         ToggleBtn.Visible = false
         if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
+        updateAllCards()
     else
-        if fromScriptLoad then
-            ToggleBtn.Visible = false
-        else
-            ToggleBtn.Visible = true
+        local hasActive = _G._ChinonLoaderState.activeEntry ~= nil
+        if hasActive then
+            if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, true) end
         end
+        ToggleBtn.Visible = (not fromScriptLoad) and (not hasActive)
     end
 end
 
@@ -717,20 +779,27 @@ _G._ChinonHub_SetVisible = SetHubVisible
 _G._ChinonHub_SwitchToHub = function() SetHubVisible(true, false) end
 _G._ChinonHub_OpenMenu = function() SetHubVisible(true, false) end
 _G._ChinonHub_Toggle = function()
-    SetHubVisible(not hubVisible, false)
+    local newV = not hubVisible
+    local fromScript = (not newV) and (_G._ChinonLoaderState.activeEntry ~= nil)
+    SetHubVisible(newV, fromScript)
 end
 
 ToggleBtn.MouseButton1Click:Connect(function()
     SetHubVisible(true, false)
 end)
 
-MinBtn.MouseButton1Click:Connect(function() SetHubVisible(false, false) end)
-CloseBtn.MouseButton1Click:Connect(function() SetHubVisible(false, false) end)
+local function HideHubManual()
+    local hasActive = _G._ChinonLoaderState.activeEntry ~= nil
+    SetHubVisible(false, hasActive)
+end
+
+MinBtn.MouseButton1Click:Connect(HideHubManual)
+CloseBtn.MouseButton1Click:Connect(HideHubManual)
 
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.F1 then
-        SetHubVisible(not hubVisible, false)
+        _G._ChinonHub_Toggle()
     end
 end)
 
@@ -743,4 +812,4 @@ end)
 
 SelectTab("JOGOS")
 SetHubVisible(true, false)
-print("[CHINON HUB] v10.3 carregado. Regra de ouro ativa: loader não coexiste com script.")
+print("[CHINON HUB] v10.4 carregado. Regra de ouro ativa: loader pausa o TWW.")
