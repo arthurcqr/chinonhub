@@ -1,10 +1,11 @@
--- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v11.2 — TWW com active real: SetVisible(false) pausa e limpa tudo.
--- Fix: nil-safe em computeBox / WorldToViewportPoint / compare (linha 265 v11.2)
+-- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (2317712696)
+-- CHINON TWW STANDALONE v12.0
+-- Executa direto no The Wild West — sem loader, sem HttpGet, sem loadstring.
+-- SetVisible não é mais dependência do hub: o painel é interno e independente.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
-    warn("[CHINON HUB] PlaceId mismatch: " .. tostring(game.PlaceId))
+    warn("[CHINON TWW] PlaceId mismatch: " .. tostring(game.PlaceId))
     return
 end
 
@@ -15,6 +16,7 @@ local Lighting   = game:GetService("Lighting")
 local CS         = game:GetService("CollectionService")
 local HttpSvc    = game:GetService("HttpService")
 local PathSvc    = game:GetService("PathfindingService")
+local CoreGui    = game:GetService("CoreGui")
 local LP         = Players.LocalPlayer
 local Workspace  = game:GetService("Workspace")
 
@@ -31,13 +33,13 @@ local active = true
 
 local Config = {
     Language = "pt",
-    ESP_Players      = true, ESP_NPC = true, ESP_NPCAI = true, ESP_Animals = true,
-    ESP_Legendary    = true, ESP_Thunder = true, ESP_Horse = true, ESP_NormalAnimal = false,
-    ESP_Ores         = true, ESP_Loot = true, ESP_Money = true, ESP_Bounty = true,
-    ESP_Props        = true, ESP_Chams = true, ESP_Box = true, ESP_BoxFill = true,
-    ESP_HeadCircle   = true, ESP_HeadPoint = true, ESP_Bones = true, ESP_Tracers = true,
-    TracerFrom       = "Bottom", ESP_Health = true, ESP_Distance = true,
-    ESP_HealthBar    = true, ESP_HealthBarPos = "top", NoRagdoll = true,
+    ESP_Players = true, ESP_NPC = true, ESP_NPCAI = true, ESP_Animals = true,
+    ESP_Legendary = true, ESP_Thunder = true, ESP_Horse = true, ESP_NormalAnimal = false,
+    ESP_Ores = true, ESP_Loot = true, ESP_Money = true, ESP_Bounty = true,
+    ESP_Props = true, ESP_Chams = true, ESP_Box = true, ESP_BoxFill = true,
+    ESP_HeadCircle = true, ESP_HeadPoint = true, ESP_Bones = true, ESP_Tracers = true,
+    TracerFrom = "Bottom", ESP_Health = true, ESP_Distance = true,
+    ESP_HealthBar = true, ESP_HealthBarPos = "top", NoRagdoll = true,
 
     InfiniteStamina = false, NoFallDamage = false, InfiniteAmmo = false,
     InstantReload = false, NoRecoil = false, NoSpread = false, NoFireRateDelay = false,
@@ -87,16 +89,9 @@ local function rgb(c)
     return Color3.fromRGB(math.clamp(c.R or 255, 0, 255), math.clamp(c.G or 255, 0, 255), math.clamp(c.B or 255, 0, 255))
 end
 
--- ============================================================
--- FIX NIL: validações tipo-seguras para vector/number
--- ============================================================
-local function validNumber(v) return type(v) == "number" and v == v end -- v == v rejeita NaN
-local function validVec3(v)
-    return typeof(v) == "Vector3" and validNumber(v.X) and validNumber(v.Y) and validNumber(v.Z)
-end
-local function validVec2(v)
-    return typeof(v) == "Vector2" and validNumber(v.X) and validNumber(v.Y)
-end
+local function validNumber(v) return type(v) == "number" and v == v end
+local function validVec3(v) return typeof(v) == "Vector3" and validNumber(v.X) and validNumber(v.Y) and validNumber(v.Z) end
+local function validVec2(v) return typeof(v) == "Vector2" and validNumber(v.X) and validNumber(v.Y) end
 
 local function safeBasePart(inst)
     if not inst or not inst.Parent then return nil end
@@ -252,9 +247,6 @@ task.spawn(function()
     end
 end)
 
--- ============================================================
--- ScreenPos / IsVisible — nil-safe
--- ============================================================
 local function ScreenPos(worldPos)
     local cam = Workspace.CurrentCamera
     if not cam or not validVec3(worldPos) then return Vector2.new(0, 0), false, 0 end
@@ -347,7 +339,6 @@ task.spawn(function()
     end
 end)
 
--- ROLE DETECTOR
 local function getRoleColorForPlayer(plr, rig)
     local C = Config.Colors
     if not C.TeamColorEnabled then return rgb(C.PlayerDefault), "Player" end
@@ -384,7 +375,6 @@ local function getRoleColorForPlayer(plr, rig)
     return rgb(C.PlayerDefault), "Cidadao"
 end
 
--- DRAWINGS
 local hasDrawing = false
 do
     local ok, test = pcall(function() return Drawing.new("Text") end)
@@ -408,7 +398,7 @@ local function EnsureHighlight(model, color)
     if not hl then
         local ok, newHl = pcall(function()
             local h = Instance.new("Highlight")
-            h.Name = "ChinonHubESP"
+            h.Name = "ChinonTWWESP"
             h.FillColor = color; h.OutlineColor = color
             h.FillTransparency = 0.72; h.OutlineTransparency = 0.05
             h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
@@ -426,7 +416,6 @@ local function RemoveHighlight(model)
     if hl then pcall(function() hl:Destroy() end); highlights[model] = nil end
 end
 
--- SCANNERS
 local PlayerModelCache, AnimalCache, NPCCache, OreCache, LootCache, MoneyCache, BountyCache, GoldBarCache, PropCache, ThunderCache = {}, {}, {}, {}, {}, {}, {}, {}, {}, {}
 
 local ANIMAL_KEYWORDS = { "bison", "bear", "wolf", "deer", "boar", "cougar", "coyote", "alligator", "crocodile", "snake", "elk", "moose", "fox", "buffalo", "vulture", "eagle", "rabbit", "beaver", "cow", "pig", "sheep", "goat", "chicken", "bull", "ram", "lizard", "scorpion", "armadillo", "panther", "jaguar", "tiger", "lion" }
@@ -517,7 +506,6 @@ local function classifyNPC(model, hum)
     return class, hostile, isVendor, hasWeapon, movingTowardMe
 end
 
--- LOOT WHITELIST
 local LOOT_WHITELIST = {
     MoneyBag = "money", Money_Bag = "money", CashBag = "money", Cash_Bag = "money", CoinPurse = "money",
     GoldPile = "goldbar", GoldBar = "goldbar", Gold_Bar = "goldbar", GoldNugget = "goldbar",
@@ -748,7 +736,6 @@ task.spawn(function() while LP.Parent do task.wait(1.5); if active then pcall(sc
 task.spawn(function() while LP.Parent do task.wait(2.5); if active then pcall(scanProps) end end end)
 task.spawn(function() while LP.Parent do task.wait(3.0); if active then pcall(scanThunder) end end end)
 
--- AUTO MINE
 local autoMineState = { active = false, target = nil, path = nil, waypoints = nil, wpIdx = 1, lastPos = nil, stuckTimer = 0, lastTeleport = 0 }
 
 local function pickAutoMineTarget()
@@ -861,9 +848,8 @@ task.spawn(function()
     end
 end)
 
--- DIAG
 local function DiagnoseNPCs()
-    local lines = { "=== CHINON NPC DIAG v11.2 ===", "PlaceId: " .. tostring(game.PlaceId), "Tempo: " .. os.date("%H:%M:%S") }
+    local lines = { "=== CHINON NPC DIAG v12.0 ===", "PlaceId: " .. tostring(game.PlaceId), "Tempo: " .. os.date("%H:%M:%S") }
     local roots = {}
     local function addRoot(name, inst) if inst then table.insert(roots, { name = name, inst = inst }) end end
     addRoot("WORKSPACE_Entities.NPCs", Entities and Entities:FindFirstChild("NPCs"))
@@ -892,7 +878,7 @@ local function DiagnoseNPCs()
 end
 
 local function DiagnoseDropped()
-    local lines = { "=== CHINON LOOT DIAG v11.2 ===", "PlaceId: " .. tostring(game.PlaceId), "Tempo: " .. os.date("%H:%M:%S") }
+    local lines = { "=== CHINON LOOT DIAG v12.0 ===", "PlaceId: " .. tostring(game.PlaceId), "Tempo: " .. os.date("%H:%M:%S") }
     local seen, count = {}, 0
     local function inspect(obj, parentName)
         if not obj or not obj.Parent or seen[obj] then return end
@@ -917,7 +903,6 @@ local function DiagnoseDropped()
     return table.concat(lines, "\n")
 end
 
--- AIMBOT
 local function isAimbotKeyDown()
     if Config.AimbotKey == "MouseButton2" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
     elseif Config.AimbotKey == "MouseButton1" then return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
@@ -1000,7 +985,6 @@ local function UpdateFOVCircle()
     end
 end
 
--- NORAGDOLL
 task.spawn(function()
     while LP.Parent do
         task.wait(0.08)
@@ -1018,7 +1002,6 @@ task.spawn(function()
     end
 end)
 
--- RADAR
 local radarBg, radarBorder, radarCenter = nil, nil, nil
 local radarDots, radarLabels = {}, {}
 
@@ -1091,11 +1074,6 @@ local function UpdateRadar()
     end
     for plr, dot in pairs(radarDots) do if not seen[plr] and dot then pcall(function() dot.Visible = false end) end end
 end
-
--- ESP RENDER
-local seenFrame = {}
-local lastRender = 0
-local errorCooldown = 0
 
 local function EnsureDrawings(obj)
     local d = drawings[obj]
@@ -1218,66 +1196,330 @@ local function DrawBones(d, rig, entityColor)
 end
 
 -- ============================================================
--- CONTRATO HUB
+-- UI STANDALONE — painel próprio (sem hub)
 -- ============================================================
-local function SetVisible(v)
-    active = v and true or false
-    if not active then
-        HideAllVisuals()
-        if hasDrawing then
-            for _, d in pairs(drawings) do
-                for _, key in ipairs({"box","fill","headCircle","headPoint","name","tracer","healthBg","healthFg"}) do
-                    if d[key] then pcall(function() d[key]:Remove() end); d[key] = nil end
-                end
-                if d.bones then
-                    for _, ln in ipairs(d.bones) do pcall(function() ln:Remove() end) end
-                    d.bones = nil
-                end
-            end
-            drawings = {}
-        end
-        for obj, hl in pairs(highlights) do pcall(function() hl:Destroy() end) end
-        highlights = {}
-    end
+local Theme = {
+    bg = Color3.fromRGB(10, 10, 13),
+    panel = Color3.fromRGB(16, 16, 20),
+    panel2 = Color3.fromRGB(23, 23, 28),
+    card = Color3.fromRGB(19, 19, 24),
+    border = Color3.fromRGB(40, 40, 48),
+    text = Color3.fromRGB(240, 240, 245),
+    textDim = Color3.fromRGB(160, 160, 174),
+    textMute = Color3.fromRGB(105, 105, 118),
+    accent = Color3.fromRGB(230, 45, 55),
+    green = Color3.fromRGB(45, 180, 100),
+    blue = Color3.fromRGB(50, 115, 185),
+    grayBtn = Color3.fromRGB(38, 38, 46),
+}
+
+local function makeGui()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ChinonTWWStandalone"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.DisplayOrder = 80
+    local ok = pcall(function() gui.Parent = CoreGui end)
+    if not ok then gui.Parent = LP:WaitForChild("PlayerGui") end
+    return gui
 end
 
-local function SetEnabled(v) SetVisible(v) end
+local Gui = makeGui()
+local PanelVisible = false
 
-_G._ChinonTWW_SetVisible = SetVisible
-_G._ChinonTWW_SetEnabled = SetEnabled
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.new(0, 520, 0, 560)
+Main.Position = UDim2.new(0.5, -260, 0.5, -280)
+Main.BackgroundColor3 = Theme.bg
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.ClipsDescendants = true
+Main.Visible = false
+Main.Parent = Gui
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
+local strokeMain = Instance.new("UIStroke"); strokeMain.Color = Theme.border; strokeMain.Thickness = 1; strokeMain.Parent = Main
 
-local function KillTWW()
-    active = false
-    pcall(function() RunService:UnbindFromRenderStep("ChinonAimbot") end)
-    HideAllVisuals()
-    if hasDrawing then
-        for _, d in pairs(drawings) do
-            for _, key in ipairs({"box","fill","headCircle","headPoint","name","tracer","healthBg","healthFg"}) do
-                if d[key] then pcall(function() d[key]:Remove() end) end
-            end
-            if d.bones then for _, ln in ipairs(d.bones) do pcall(function() ln:Remove() end) end end
-        end
-        drawings = {}
-        for _, dot in pairs(radarDots) do pcall(function() dot:Remove() end) end
-        for _, l in pairs(radarLabels) do pcall(function() l:Remove() end) end
-        if radarBg then pcall(function() radarBg:Remove() end) end
-        if radarBorder then pcall(function() radarBorder:Remove() end) end
-        if radarCenter then pcall(function() radarCenter:Remove() end) end
-        if fovCircle then pcall(function() fovCircle:Remove() end) end
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 52)
+TopBar.BackgroundColor3 = Theme.panel
+TopBar.BorderSizePixel = 0
+TopBar.Parent = Main
+Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 12)
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -100, 0, 22); Title.Position = UDim2.new(0, 14, 0, 8)
+Title.BackgroundTransparency = 1; Title.Text = "CHINON TWW"
+Title.TextColor3 = Theme.text; Title.Font = Enum.Font.GothamBlack; Title.TextSize = 16
+Title.TextXAlignment = Enum.TextXAlignment.Left; Title.Parent = TopBar
+
+local SubTitle = Instance.new("TextLabel")
+SubTitle.Size = UDim2.new(1, -100, 0, 14); SubTitle.Position = UDim2.new(0, 14, 0, 30)
+SubTitle.BackgroundTransparency = 1; SubTitle.Text = "STANDALONE · ESP · AIMBOT · MINING"
+SubTitle.TextColor3 = Theme.accent; SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9
+SubTitle.TextXAlignment = Enum.TextXAlignment.Left; SubTitle.Parent = TopBar
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 28, 0, 28); CloseBtn.Position = UDim2.new(1, -38, 0, 12)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(190, 40, 45); CloseBtn.Text = "×"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255); CloseBtn.Font = Enum.Font.GothamBlack; CloseBtn.TextSize = 16
+CloseBtn.AutoButtonColor = false; CloseBtn.Parent = TopBar
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+local ToggleBtn = Instance.new("TextButton")
+ToggleBtn.Size = UDim2.new(0, 40, 0, 40); ToggleBtn.Position = UDim2.new(0, 20, 0, 160)
+ToggleBtn.BackgroundColor3 = Theme.panel; ToggleBtn.Text = "T"
+ToggleBtn.TextColor3 = Theme.accent; ToggleBtn.Font = Enum.Font.GothamBlack; ToggleBtn.TextSize = 18
+ToggleBtn.AutoButtonColor = false; ToggleBtn.Draggable = true; ToggleBtn.Parent = Gui
+Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 10)
+local strokeToggle = Instance.new("UIStroke"); strokeToggle.Color = Theme.accent; strokeToggle.Thickness = 1.5; strokeToggle.Parent = ToggleBtn
+
+-- drag
+local dragTarget, dragStart, dragOrigin = nil, nil, nil
+UIS.InputChanged:Connect(function(i)
+    if dragTarget and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+        local d = i.Position - dragStart
+        dragTarget.Position = UDim2.new(dragOrigin.X.Scale, dragOrigin.X.Offset + d.X, dragOrigin.Y.Scale, dragOrigin.Y.Offset + d.Y)
     end
-    for obj, hl in pairs(highlights) do pcall(function() hl:Destroy() end) end
-    highlights = {}
-    ApplyLighting(true)
-    if _G._ChinonKill and _G._ChinonKill[PLACE_ID] == KillTWW then _G._ChinonKill[PLACE_ID] = nil end
-    if _G._ChinonTWW_SetVisible == SetVisible then _G._ChinonTWW_SetVisible = nil end
-    if _G._ChinonTWW_SetEnabled == SetEnabled then _G._ChinonTWW_SetEnabled = nil end
+end)
+UIS.InputEnded:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragTarget = nil end
+end)
+TopBar.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+        dragTarget = Main; dragStart = i.Position; dragOrigin = Main.Position
+    end
+end)
+
+local Page = Instance.new("ScrollingFrame")
+Page.Size = UDim2.new(1, -20, 1, -64); Page.Position = UDim2.new(0, 10, 0, 58)
+Page.BackgroundTransparency = 1; Page.BorderSizePixel = 0; Page.ScrollBarThickness = 3
+Page.ScrollBarImageColor3 = Theme.accent; Page.CanvasSize = UDim2.new(0, 0, 0, 0)
+Page.AutomaticCanvasSize = Enum.AutomaticSize.Y; Page.Parent = Main
+local listL = Instance.new("UIListLayout")
+listL.Padding = UDim.new(0, 6); listL.SortOrder = Enum.SortOrder.LayoutOrder; listL.Parent = Page
+
+local function addCard(title)
+    local c = Instance.new("Frame")
+    c.Size = UDim2.new(1, -4, 0, 28); c.BackgroundColor3 = Theme.card; c.BorderSizePixel = 0; c.Parent = Page
+    Instance.new("UICorner", c).CornerRadius = UDim.new(0, 8)
+    local s = Instance.new("UIStroke"); s.Color = Theme.border; s.Thickness = 1; s.Parent = c
+    local dot = Instance.new("Frame"); dot.Size = UDim2.new(0, 6, 0, 6)
+    dot.Position = UDim2.new(0, 10, 0.5, -3); dot.BackgroundColor3 = Theme.accent; dot.BorderSizePixel = 0; dot.Parent = c
+    Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+    local t = Instance.new("TextLabel"); t.Size = UDim2.new(1, -26, 1, 0); t.Position = UDim2.new(0, 22, 0, 0)
+    t.BackgroundTransparency = 1; t.Text = string.upper(title)
+    t.TextColor3 = Theme.textDim; t.Font = Enum.Font.GothamBold; t.TextSize = 10
+    t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = c
+    return c
 end
 
-_G._ChinonKill = _G._ChinonKill or {}
-_G._ChinonKill[PLACE_ID] = KillTWW
+local function addSwitch(parent, label, getter, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 26); row.BackgroundTransparency = 1; row.Parent = parent
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, -56, 1, 0); l.BackgroundTransparency = 1
+    l.Text = label; l.TextColor3 = Theme.text; l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Font = Enum.Font.Gotham; l.TextSize = 12; l.Parent = row
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 44, 0, 20); btn.Position = UDim2.new(1, -44, 0.5, -10)
+    btn.BackgroundColor3 = getter() and Theme.green or Theme.grayBtn
+    btn.BorderSizePixel = 0; btn.Text = getter() and "ON" or "OFF"
+    btn.TextColor3 = Theme.text; btn.Font = Enum.Font.GothamBold; btn.TextSize = 10
+    btn.AutoButtonColor = false; btn.Parent = row
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    btn.MouseButton1Click:Connect(function()
+        local nv = not getter()
+        setter(nv)
+        btn.BackgroundColor3 = nv and Theme.green or Theme.grayBtn
+        btn.Text = nv and "ON" or "OFF"
+    end)
+end
+
+local function addCycle(parent, label, options, getter, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 26); row.BackgroundTransparency = 1; row.Parent = parent
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, -110, 1, 0); l.BackgroundTransparency = 1
+    l.Text = label; l.TextColor3 = Theme.text; l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Font = Enum.Font.Gotham; l.TextSize = 12; l.Parent = row
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 100, 0, 20); btn.Position = UDim2.new(1, -100, 0.5, -10)
+    btn.BackgroundColor3 = Theme.panel2; btn.BorderSizePixel = 0
+    btn.Text = tostring(getter()); btn.TextColor3 = Theme.text
+    btn.Font = Enum.Font.GothamBold; btn.TextSize = 10; btn.AutoButtonColor = false; btn.Parent = row
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+    btn.MouseButton1Click:Connect(function()
+        local cur = getter(); local idx = 1
+        for i, o in ipairs(options) do if o == cur then idx = i; break end end
+        local nv = options[(idx % #options) + 1]
+        setter(nv); btn.Text = tostring(nv)
+    end)
+end
+
+local function addSlider(parent, label, minV, maxV, getter, setter)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 30); row.BackgroundTransparency = 1; row.Parent = parent
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, 0, 0, 12); l.BackgroundTransparency = 1
+    l.Text = label .. ": " .. string.format("%.1f", getter())
+    l.TextColor3 = Theme.text; l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Font = Enum.Font.Gotham; l.TextSize = 11; l.Parent = row
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 6); track.Position = UDim2.new(0, 0, 0, 18)
+    track.BackgroundColor3 = Theme.panel2; track.BorderSizePixel = 0; track.Parent = row
+    Instance.new("UICorner", track).CornerRadius = UDim.new(0, 3)
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((getter() - minV) / (maxV - minV), 0, 1, 0)
+    fill.BackgroundColor3 = Theme.accent; fill.BorderSizePixel = 0; fill.Parent = track
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(0, 3)
+    local click = Instance.new("TextButton")
+    click.Size = UDim2.new(1, 0, 0, 6); click.Position = UDim2.new(0, 0, 0, 18)
+    click.BackgroundTransparency = 1; click.Text = ""; click.Parent = row; click.ZIndex = 2
+    click.MouseButton1Click:Connect(function()
+        local step = (maxV - minV) / 10
+        local v = getter() + step
+        if v > maxV then v = minV end
+        setter(v)
+        fill.Size = UDim2.new((v - minV) / (maxV - minV), 0, 1, 0)
+        l.Text = label .. ": " .. string.format("%.1f", v)
+    end)
+end
+
+-- Seção ESP
+do
+    local card = addCard("ESP")
+    card.LayoutOrder = 1
+    local inner = Instance.new("Frame")
+    inner.Size = UDim2.new(1, 0, 0, 0); inner.AutomaticSize = Enum.AutomaticSize.Y
+    inner.BackgroundTransparency = 1; inner.LayoutOrder = 1; inner.Parent = Page
+    inner.Visible = false
+    listL.Parent = inner
+end
+
+local innerESP = Instance.new("Frame")
+innerESP.Size = UDim2.new(1, 0, 0, 0); innerESP.AutomaticSize = Enum.AutomaticSize.Y
+innerESP.BackgroundTransparency = 1; innerESP.LayoutOrder = 2; innerESP.Parent = Page
+local layESP = Instance.new("UIListLayout"); layESP.Padding = UDim.new(0, 4); layESP.SortOrder = Enum.SortOrder.LayoutOrder; layESP.Parent = innerESP
+
+addSwitch(innerESP, "Jogadores", function() return Config.ESP_Players end, function(v) Config.ESP_Players = v end)
+addSwitch(innerESP, "NPCs", function() return Config.ESP_NPC end, function(v) Config.ESP_NPC = v end)
+addSwitch(innerESP, "Animais", function() return Config.ESP_Animals end, function(v) Config.ESP_Animals = v end)
+addSwitch(innerESP, "Minérios", function() return Config.ESP_Ores end, function(v) Config.ESP_Ores = v end)
+addSwitch(innerESP, "Loot", function() return Config.ESP_Loot end, function(v) Config.ESP_Loot = v end)
+addSwitch(innerESP, "Caixas", function() return Config.ESP_Box end, function(v) Config.ESP_Box = v end)
+addSwitch(innerESP, "Preenchimento", function() return Config.ESP_BoxFill end, function(v) Config.ESP_BoxFill = v end)
+addSwitch(innerESP, "Bones", function() return Config.ESP_Bones end, function(v) Config.ESP_Bones = v end)
+addSwitch(innerESP, "Tracers", function() return Config.ESP_Tracers end, function(v) Config.ESP_Tracers = v end)
+addSwitch(innerESP, "Vida", function() return Config.ESP_HealthBar end, function(v) Config.ESP_HealthBar = v end)
+addSwitch(innerESP, "Chams", function() return Config.ESP_Chams end, function(v) Config.ESP_Chams = v end)
+addSwitch(innerESP, "NoRagdoll", function() return Config.NoRagdoll end, function(v) Config.NoRagdoll = v end)
+
+-- Seção Aimbot
+do
+    local card = addCard("AIMBOT")
+    card.LayoutOrder = 3
+    local inner = Instance.new("Frame")
+    inner.Size = UDim2.new(1, 0, 0, 0); inner.AutomaticSize = Enum.AutomaticSize.Y
+    inner.BackgroundTransparency = 1; inner.LayoutOrder = 4; inner.Parent = Page
+    listL.Parent = inner
+end
+
+local innerAim = Instance.new("Frame")
+innerAim.Size = UDim2.new(1, 0, 0, 0); innerAim.AutomaticSize = Enum.AutomaticSize.Y
+innerAim.BackgroundTransparency = 1; innerAim.LayoutOrder = 5; innerAim.Parent = Page
+local layAim = Instance.new("UIListLayout"); layAim.Padding = UDim.new(0, 4); layAim.SortOrder = Enum.SortOrder.LayoutOrder; layAim.Parent = innerAim
+
+addSwitch(innerAim, "Aimbot", function() return Config.AimbotEnabled end, function(v) Config.AimbotEnabled = v end)
+addSwitch(innerAim, "Silent Aim", function() return Config.SilentAim end, function(v) Config.SilentAim = v end)
+addSwitch(innerAim, "Aim Assist", function() return Config.AimAssist end, function(v) Config.AimAssist = v end)
+addSlider(innerAim, "Smooth", 0, 10, function() return Config.AimbotSmooth end, function(v) Config.AimbotSmooth = v end)
+addSlider(innerAim, "FOV", 20, 600, function() return Config.AimbotFOV end, function(v) Config.AimbotFOV = v end)
+addCycle(innerAim, "Hit Part", {"Head", "HumanoidRootPart"}, function() return Config.AimbotHitPart end, function(v) Config.AimbotHitPart = v end)
+addCycle(innerAim, "Botão", {"MouseButton2", "MouseButton1", "E"}, function() return Config.AimbotKey end, function(v) Config.AimbotKey = v end)
+
+-- Seção Auto Mine
+do
+    local card = addCard("AUTO MINE")
+    card.LayoutOrder = 6
+    local inner = Instance.new("Frame")
+    inner.Size = UDim2.new(1, 0, 0, 0); inner.AutomaticSize = Enum.AutomaticSize.Y
+    inner.BackgroundTransparency = 1; inner.LayoutOrder = 7; inner.Parent = Page
+    listL.Parent = inner
+end
+
+local innerMine = Instance.new("Frame")
+innerMine.Size = UDim2.new(1, 0, 0, 0); innerMine.AutomaticSize = Enum.AutomaticSize.Y
+innerMine.BackgroundTransparency = 1; innerMine.LayoutOrder = 8; innerMine.Parent = Page
+local layMine = Instance.new("UIListLayout"); layMine.Padding = UDim.new(0, 4); layMine.SortOrder = Enum.SortOrder.LayoutOrder; layMine.Parent = innerMine
+
+addSwitch(innerMine, "Auto Mine", function() return Config.AutoMine end, function(v) Config.AutoMine = v end)
+addCycle(innerMine, "Modo", {"pathfind", "walk", "teleport"}, function() return Config.AutoMineMode end, function(v) Config.AutoMineMode = v end)
+addSlider(innerMine, "Raio", 100, 2000, function() return Config.AutoMineRadius end, function(v) Config.AutoMineRadius = v end)
+addSwitch(innerMine, "Ocultar vazios", function() return Config.AutoMineHideEmpty end, function(v) Config.AutoMineHideEmpty = v end)
+
+-- Seção Misc / DIAG
+do
+    local card = addCard("MISC / DIAG")
+    card.LayoutOrder = 9
+    local inner = Instance.new("Frame")
+    inner.Size = UDim2.new(1, 0, 0, 0); inner.AutomaticSize = Enum.AutomaticSize.Y
+    inner.BackgroundTransparency = 1; inner.LayoutOrder = 10; inner.Parent = Page
+    listL.Parent = inner
+end
+
+local innerMisc = Instance.new("Frame")
+innerMisc.Size = UDim2.new(1, 0, 0, 0); innerMisc.AutomaticSize = Enum.AutomaticSize.Y
+innerMisc.BackgroundTransparency = 1; innerMisc.LayoutOrder = 11; innerMisc.Parent = Page
+local layMisc = Instance.new("UIListLayout"); layMisc.Padding = UDim.new(0, 4); layMisc.SortOrder = Enum.SortOrder.LayoutOrder; layMisc.Parent = innerMisc
+
+addSwitch(innerMisc, "Fullbright", function() return Config.Fullbright end, function(v) Config.Fullbright = v; ApplyLighting(false) end)
+addSwitch(innerMisc, "No Fog", function() return Config.NoFog end, function(v) Config.NoFog = v; ApplyLighting(false) end)
+addSwitch(innerMisc, "Infinite Stamina", function() return Config.InfiniteStamina end, function(v) Config.InfiniteStamina = v end)
+addSwitch(innerMisc, "No Fall Damage", function() return Config.NoFallDamage end, function(v) Config.NoFallDamage = v end)
+addSwitch(innerMisc, "Infinite Ammo", function() return Config.InfiniteAmmo end, function(v) Config.InfiniteAmmo = v end)
+addSwitch(innerMisc, "No Recoil", function() return Config.NoRecoil end, function(v) Config.NoRecoil = v end)
+addSwitch(innerMisc, "No Spread", function() return Config.NoSpread end, function(v) Config.NoSpread = v end)
+addSwitch(innerMisc, "Instant Reload", function() return Config.InstantReload end, function(v) Config.InstantReload = v end)
+addSwitch(innerMisc, "Radar", function() return Config.RadarEnabled end, function(v) Config.RadarEnabled = v end)
+
+-- botões DIAG
+local diagNPCBtn = Instance.new("TextButton")
+diagNPCBtn.Size = UDim2.new(0, 200, 0, 26); diagNPCBtn.Position = UDim2.new(0, 0, 0, 0)
+diagNPCBtn.BackgroundColor3 = Theme.blue; diagNPCBtn.Text = "DIAG NPCs"
+diagNPCBtn.TextColor3 = Theme.text; diagNPCBtn.Font = Enum.Font.GothamBold; diagNPCBtn.TextSize = 11
+diagNPCBtn.AutoButtonColor = false; diagNPCBtn.Parent = innerMisc
+Instance.new("UICorner", diagNPCBtn).CornerRadius = UDim.new(0, 6)
+diagNPCBtn.MouseButton1Click:Connect(function()
+    print(DiagnoseNPCs())
+end)
+
+local diagLootBtn = Instance.new("TextButton")
+diagLootBtn.Size = UDim2.new(0, 200, 0, 26); diagLootBtn.BackgroundColor3 = Theme.blue
+diagLootBtn.Text = "DIAG Loot"; diagLootBtn.TextColor3 = Theme.text
+diagLootBtn.Font = Enum.Font.GothamBold; diagLootBtn.TextSize = 11
+diagLootBtn.AutoButtonColor = false; diagLootBtn.Parent = innerMisc
+Instance.new("UICorner", diagLootBtn).CornerRadius = UDim.new(0, 6)
+diagLootBtn.MouseButton1Click:Connect(function() print(DiagnoseDropped()) end)
+
+local function TogglePanel(v)
+    PanelVisible = v
+    Main.Visible = v
+    ToggleBtn.Visible = not v
+end
+
+ToggleBtn.MouseButton1Click:Connect(function() TogglePanel(true) end)
+CloseBtn.MouseButton1Click:Connect(function() TogglePanel(false) end)
+
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightControl then
+        TogglePanel(not PanelVisible)
+    end
+end)
 
 -- ============================================================
--- ESP LOOP PRINCIPAL — nil-safe
+-- LOOP DE RENDER — nil-safe
 -- ============================================================
 local renderAccum = 0
 local lastRadarUpdate = 0
@@ -1396,4 +1638,33 @@ RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-print("[CHINON HUB] TWW v11.2 carregado. Fix nil-safe em computeBox/WorldToViewportPoint ativo.")
+-- ============================================================
+-- CONTRATOS LEGADOS (caso volte a rodar via hub)
+-- ============================================================
+local function SetVisible(v) active = v and true or false end
+local function SetEnabled(v) SetVisible(v) end
+
+_G._ChinonTWW_SetVisible = SetVisible
+_G._ChinonTWW_SetEnabled = SetEnabled
+
+_G._ChinonKill = _G._ChinonKill or {}
+_G._ChinonKill[PLACE_ID] = function()
+    active = false
+    TogglePanel(false)
+    pcall(function() RunService:UnbindFromRenderStep("ChinonAimbot") end)
+    HideAllVisuals()
+    if hasDrawing then
+        for _, d in pairs(drawings) do
+            for _, key in ipairs({"box","fill","headCircle","headPoint","name","tracer","healthBg","healthFg"}) do
+                if d[key] then pcall(function() d[key]:Remove() end) end
+            end
+            if d.bones then for _, ln in ipairs(d.bones) do pcall(function() ln:Remove() end) end end
+        end
+    end
+    for obj, hl in pairs(highlights) do pcall(function() hl:Destroy() end) end
+    pcall(function() Gui:Destroy() end)
+    ApplyLighting(true)
+end
+
+TogglePanel(false)
+print("[CHINON TWW] standalone v12.0 carregado. Toggle: RightControl ou botão 'T'.")
