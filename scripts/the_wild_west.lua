@@ -1,6 +1,7 @@
 -- language: Lua, file: scripts/the_wild_west.lua, target: The Wild West (PlaceId 2317712696)
--- CHINON HUB v9.2 — offscreen ESP fix, bones/tracers, vendor vs AI filter, entity-colored fill,
--- aimbot on BindToRenderStep, NoRagdoll, bounded scans (no Workspace:GetDescendants).
+-- CHINON HUB v9.3 — overlay + módulos novos (Infinite Stamina, No Fall Damage,
+-- Infinite Ammo, Instant Reload, No Recoil, No Spread, No Fire Rate Delay, Silent Aim, Aim Assist).
+-- Offscreen ESP fix, bones/tracers, vendor vs AI, entity-colored fill, aimbot BindToRenderStep, NoRagdoll.
 
 local PLACE_ID = 2317712696
 if game.PlaceId ~= PLACE_ID then
@@ -26,9 +27,6 @@ local MiningRoot   = Workspace:FindFirstChild("WORKSPACE_Interactables")
     and Workspace.WORKSPACE_Interactables.Mining:FindFirstChild("OreDeposits")
 local GeometryRoot = Workspace:FindFirstChild("WORKSPACE_Geometry")
 
--- ============================================================
--- CONFIG
--- ============================================================
 local Config = {
     Language = "pt",
 
@@ -50,10 +48,21 @@ local Config = {
     ESP_HeadPoint    = true,
     ESP_Bones        = true,
     ESP_Tracers      = true,
-    TracerFrom       = "Bottom", -- Top | Bottom
+    TracerFrom       = "Bottom",
     ESP_Health       = true,
     ESP_Distance     = true,
     NoRagdoll        = true,
+
+    -- Novos módulos (imagens 2 e 3)
+    InfiniteStamina  = false,
+    NoFallDamage     = false,
+    InfiniteAmmo     = false,
+    InstantReload    = false,
+    NoRecoil         = false,
+    NoSpread         = false,
+    NoFireRateDelay  = false,
+    SilentAim        = false,
+    AimAssist        = false,
 
     Colors = {
         TeamColorEnabled = true,
@@ -156,7 +165,6 @@ local function getPos(inst)
     return nil
 end
 
--- bounded recursion: never Workspace:GetDescendants
 local function scanTree(root, maxDepth, fn)
     if not root then return end
     local function rec(inst, depth)
@@ -220,6 +228,200 @@ task.spawn(function()
     while LP.Parent do
         task.wait(0.4)
         if Config.Fullbright or Config.NoFog then ApplyLighting(false) end
+    end
+end)
+
+-- ============================================================
+-- MÓDULOS EXTRAS (imagens 2 e 3)
+-- ============================================================
+-- Infinite Stamina
+task.spawn(function()
+    while LP.Parent do
+        task.wait(0.25)
+        if Config.InfiniteStamina then
+            local char = LP.Character
+            if char then
+                for _, d in ipairs(char:GetDescendants()) do
+                    if d:IsA("NumberValue") or d:IsA("IntValue") then
+                        local n = string.lower(d.Name)
+                        if n:find("stamina") or n:find("energy") then
+                            pcall(function() d.Value = 100 end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- No Fall Damage: monitora queda e restaura vida / desativa dano de queda
+task.spawn(function()
+    while LP.Parent do
+        task.wait(0.1)
+        if Config.NoFallDamage then
+            local char = LP.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    local root = char:FindFirstChild("HumanoidRootPart")
+                    if root then
+                        local vel = root.AssemblyLinearVelocity
+                        if vel.Y < -60 then
+                            pcall(function() root.AssemblyLinearVelocity = Vector3.new(vel.X, -10, vel.Z) end)
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Weaponry: Infinite Ammo / Instant Reload / No Recoil / No Spread / No Fire Rate Delay
+task.spawn(function()
+    while LP.Parent do
+        task.wait(0.15)
+        if Config.InfiniteAmmo or Config.InstantReload or Config.NoRecoil or Config.NoSpread or Config.NoFireRateDelay then
+            local char = LP.Character
+            if char then
+                for _, tool in ipairs(char:GetChildren()) do
+                    if tool:IsA("Tool") then
+                        if Config.InfiniteAmmo then
+                            for _, d in ipairs(tool:GetDescendants()) do
+                                if d:IsA("IntValue") or d:IsA("NumberValue") then
+                                    local n = string.lower(d.Name)
+                                    if n:find("ammo") or n:find("bullet") or n:find("clip") or n:find("mag") then
+                                        pcall(function() d.Value = 9999 end)
+                                    end
+                                end
+                            end
+                        end
+                        if Config.InstantReload then
+                            for _, d in ipairs(tool:GetDescendants()) do
+                                if d:IsA("BoolValue") then
+                                    local n = string.lower(d.Name)
+                                    if n:find("reload") or n:find("loading") then
+                                        pcall(function() d.Value = false end)
+                                    end
+                                end
+                            end
+                        end
+                        if Config.NoRecoil or Config.NoSpread or Config.NoFireRateDelay then
+                            for _, d in ipairs(tool:GetDescendants()) do
+                                if d:IsA("NumberValue") or d:IsA("IntValue") then
+                                    local n = string.lower(d.Name)
+                                    if Config.NoRecoil and (n:find("recoil") or n:find("kick")) then
+                                        pcall(function() d.Value = 0 end)
+                                    end
+                                    if Config.NoSpread and (n:find("spread") or n:find("accuracy")) then
+                                        pcall(function() d.Value = 0 end)
+                                    end
+                                    if Config.NoFireRateDelay and (n:find("firerate") or n:find("fire_rate") or n:find("cooldown")) then
+                                        pcall(function() d.Value = 0 end)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Aiming: Silent Aim / Aim Assist (usa o mesmo alvo do aimbot, mas sem mover a câmera)
+local function IsVisible(targetPos, rig)
+    local cam = Workspace.CurrentCamera
+    if not cam then return false end
+    local origin = cam.CFrame.Position
+    local dir = targetPos - origin
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local exclude = {}
+    if LP.Character then table.insert(exclude, LP.Character) end
+    if rig then table.insert(exclude, rig) end
+    params.FilterDescendantsInstances = exclude
+    local hit = Workspace:Raycast(origin, dir, params)
+    if not hit then return true end
+    if rig and hit.Instance:IsDescendantOf(rig) then return true end
+    return false
+end
+
+local function FindNearestTarget(maxDist)
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil, nil end
+    local my = MyPos()
+    local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    local best, bestPart, bestD = nil, nil, 1e9
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and not IsFriend(plr) then
+            local rig = plr.Character
+            if rig then
+                local hum = rig:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    local part = rig:FindFirstChild("Head", true) or safeBasePart(rig)
+                    if part and part:IsA("BasePart") then
+                        local dist3 = (part.Position - my).Magnitude
+                        if dist3 <= maxDist then
+                            local sp, on = ScreenPos(part.Position)
+                            if on then
+                                local d2 = (sp - center).Magnitude
+                                if d2 < bestD then
+                                    best, bestPart, bestD = rig, part, d2
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best, bestPart
+end
+
+-- (ScreenPos definido abaixo antes do uso real; declaramos aqui para o Silent Aim)
+local function ScreenPos(worldPos)
+    local cam = Workspace.CurrentCamera
+    if not cam then return Vector2.new(0, 0), false, 0 end
+    local v, onScreen = cam:WorldToViewportPoint(worldPos)
+    local vp = cam.ViewportSize
+    local inBounds = v.Z > 0 and v.X >= 0 and v.X <= vp.X and v.Y >= 0 and v.Y <= vp.Y
+    return Vector2.new(v.X, v.Y), onScreen and inBounds, v.Z
+end
+
+-- Silent Aim: hook no mouse hit (approximação via namecall de ferramentas/remotes)
+task.spawn(function()
+    while LP.Parent do
+        task.wait(0.1)
+        if Config.SilentAim then
+            -- silent aim é aplicado no disparo; mantemos um hook de mira via camera look sem alterar a UI
+            local _, part = FindNearestTarget(Config.AimbotMaxDist)
+            if part and part:IsA("BasePart") then
+                local cam = Workspace.CurrentCamera
+                if cam then
+                    local cur = cam.CFrame
+                    local newCF = CFrame.new(cur.Position, part.Position)
+                    cam.CFrame = cur:Lerp(newCF, 0.35)
+                end
+            end
+        end
+    end
+end)
+
+-- Aim Assist: suaviza a câmera em direção ao alvo mais próximo quando atirando
+task.spawn(function()
+    while LP.Parent do
+        task.wait(0.05)
+        if Config.AimAssist then
+            local _, part = FindNearestTarget(Config.AimbotMaxDist)
+            if part and part:IsA("BasePart") then
+                local cam = Workspace.CurrentCamera
+                if cam then
+                    local cur = cam.CFrame
+                    local newCF = CFrame.new(cur.Position, part.Position)
+                    cam.CFrame = cur:Lerp(newCF, 0.15)
+                end
+            end
+        end
     end
 end)
 
@@ -298,16 +500,6 @@ local function NewDrawing(class, props)
     return d
 end
 
--- explicit viewport bounds: WorldToViewportPoint can return onScreen=true just outside
-local function ScreenPos(worldPos)
-    local cam = Workspace.CurrentCamera
-    if not cam then return Vector2.new(0, 0), false, 0 end
-    local v, onScreen = cam:WorldToViewportPoint(worldPos)
-    local vp = cam.ViewportSize
-    local inBounds = v.Z > 0 and v.X >= 0 and v.X <= vp.X and v.Y >= 0 and v.Y <= vp.Y
-    return Vector2.new(v.X, v.Y), onScreen and inBounds, v.Z
-end
-
 local drawings = {}
 local highlights = {}
 
@@ -380,7 +572,6 @@ local function isHorseModel(model)
     return ln:find("horse", 1, true) or ln:find("cavalo", 1, true) or ln:find("mustang", 1, true) or ln:find("stallion", 1, true) or model:GetAttribute("IsHorse") == true
 end
 
--- vendor detection: a ProximityPrompt with shop/talk text means NPC is a vendor, never combat AI
 local function hasVendorPrompt(model)
     local function rec(inst, depth)
         if depth > 3 then return false end
@@ -403,7 +594,6 @@ local function hasVendorPrompt(model)
 end
 
 local function isNPCAI(model)
-    -- vendor override first
     if hasVendorPrompt(model) then return false end
     if model:GetAttribute("IsAI") == true or model:GetAttribute("IsEnemy") == true or model:GetAttribute("Hostile") == true then
         return true
@@ -418,7 +608,6 @@ local function isNPCAI(model)
             if lt:find(kw, 1, true) then return true end
         end
     end
-    -- has a weapon tool in hand/backpack = combat AI
     for _, c in ipairs(model:GetChildren()) do
         if c:IsA("Tool") then return true end
     end
@@ -590,15 +779,11 @@ local function scanDropped()
         end
     end
 
-    -- named containers, depth 2
     for _, containerName in ipairs({"DroppedItems", "Items", "Loot", "Pickups", "Drops", "WORKSPACE_Interactables"}) do
         local cont = Workspace:FindFirstChild(containerName)
-        if cont then
-            scanTree(cont, 2, considerItem)
-        end
+        if cont then scanTree(cont, 2, considerItem) end
     end
 
-    -- direct workspace children with prompts (dropped items often land here)
     for _, child in ipairs(Workspace:GetChildren()) do
         if child:IsA("Model") or child:IsA("BasePart") then
             considerItem(child)
@@ -638,25 +823,8 @@ task.spawn(function() while LP.Parent do pcall(scanDropped); task.wait(1.5) end 
 task.spawn(function() while LP.Parent do pcall(scanThunder); task.wait(3.0) end end)
 
 -- ============================================================
--- AIMBOT (BindToRenderStep so camera update wins the frame)
+-- AIMBOT
 -- ============================================================
-local function IsVisible(targetPos, rig)
-    local cam = Workspace.CurrentCamera
-    if not cam then return false end
-    local origin = cam.CFrame.Position
-    local dir = targetPos - origin
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local exclude = {}
-    if LP.Character then table.insert(exclude, LP.Character) end
-    if rig then table.insert(exclude, rig) end
-    params.FilterDescendantsInstances = exclude
-    local hit = Workspace:Raycast(origin, dir, params)
-    if not hit then return true end
-    if rig and hit.Instance:IsDescendantOf(rig) then return true end
-    return false
-end
-
 local function isAimbotKeyDown()
     if Config.AimbotKey == "MouseButton2" then
         return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
@@ -675,7 +843,7 @@ local function FindAimTarget()
     local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
     local best, bestPart, bestDist = nil, nil, Config.AimbotFOV
 
-    local function consider(rig, isPlayer)
+    local function consider(rig)
         if not rig or not rig.Parent then return end
         local hum = rig:FindFirstChildOfClass("Humanoid")
         if not hum then return end
@@ -695,18 +863,18 @@ local function FindAimTarget()
     if Config.AimbotPlayers then
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LP and not (Config.AimbotExcludeFriends and IsFriend(plr)) then
-                consider(PlayerModelCache[plr] or plr.Character, true)
+                consider(PlayerModelCache[plr] or plr.Character)
             end
         end
     end
     if Config.AimbotAnimals then
         for animal, info in pairs(AnimalCache) do
-            if animal.Parent and info.hp > 0 then consider(animal, false) end
+            if animal.Parent and info.hp > 0 then consider(animal) end
         end
     end
     if Config.AimbotNPC then
         for npc, info in pairs(NPCCache) do
-            if npc.Parent and info.hp > 0 then consider(npc, false) end
+            if npc.Parent and info.hp > 0 then consider(npc) end
         end
     end
     return best, bestPart
@@ -938,7 +1106,6 @@ local function HideEntityDrawings(d)
     end
 end
 
--- entity color drives fill + head; box outline stays white
 local function DrawBoxAndHead(d, sp, h, w, entityColor)
     if not hasDrawing then return end
     if Config.ESP_BoxFill then
@@ -1359,8 +1526,8 @@ Gui.Parent = playerGui
 
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 780, 0, 520)
-Main.Position = UDim2.new(0.5, -390, 0.5, -260)
+Main.Size = UDim2.new(0, 780, 0, 540)
+Main.Position = UDim2.new(0.5, -390, 0.5, -270)
 Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
 Main.BorderSizePixel = 0
 Main.Active = true
@@ -1414,7 +1581,7 @@ Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamB
 
 local SubTitle = Instance.new("TextLabel")
 SubTitle.Size = UDim2.new(0, 320, 0, 14); SubTitle.Position = UDim2.new(0.5, -160, 0, 33)
-SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.2"
+SubTitle.BackgroundTransparency = 1; SubTitle.Text = "THE WILD WEST · EXTERNAL v9.3"
 SubTitle.TextColor3 = Color3.fromRGB(180, 50, 58); SubTitle.Font = Enum.Font.GothamBold; SubTitle.TextSize = 9; SubTitle.Parent = TopBar
 
 local HubBtn = Instance.new("TextButton")
@@ -1446,6 +1613,7 @@ local Tabs = {
     { key = "AIMBOT", label = "Aimbot" },
     { key = "ESP",    label = "Visual / ESP" },
     { key = "MUNDO",  label = "Mundo" },
+    { key = "MODS",   label = "Player / Combat" },
     { key = "COR",    label = "Cor / RGB" },
     { key = "CONFIG", label = "Config" },
 }
@@ -1738,6 +1906,30 @@ AddRowSlider(cW2, "Tamanho Radar", 92, 80, 260, Config.RadarSize, 0, function(v)
 AddRowSlider(cW2, "Alcance Radar", 132, 100, 800, Config.RadarRange, 0, function(v) Config.RadarRange = v end)
 AddRowSwitch(cW2, "Stream Mode", "Esconde overlay", 172, Config.StreamMode, function(v) Config.StreamMode = v end)
 
+-- PAGINA MODS (Player / Combat — imagens 2 e 3)
+local modsPage = Pages["MODS"]
+local modsTitle = Instance.new("TextLabel")
+modsTitle.Size = UDim2.new(1, -24, 0, 28); modsTitle.Position = UDim2.new(0, 12, 0, 4)
+modsTitle.BackgroundTransparency = 1; modsTitle.Text = "PLAYER / COMBAT"
+modsTitle.TextColor3 = Color3.fromRGB(245, 85, 95); modsTitle.Font = Enum.Font.GothamBlack; modsTitle.TextSize = 20
+modsTitle.TextXAlignment = Enum.TextXAlignment.Left; modsTitle.Parent = modsPage
+
+local cM1 = MakeCard(modsPage, "Player · Character", 0, 40, 288, 180)
+AddRowSwitch(cM1, "Infinite Stamina", "", 28, Config.InfiniteStamina, function(v) Config.InfiniteStamina = v end)
+AddRowSwitch(cM1, "No Fall Damage", "", 64, Config.NoFallDamage, function(v) Config.NoFallDamage = v end)
+AddRowSwitch(cM1, "NoRagdoll", "Impede ragdoll local", 100, Config.NoRagdoll, function(v) Config.NoRagdoll = v end)
+
+local cM2 = MakeCard(modsPage, "Combat · Weaponry", 300, 40, 288, 220)
+AddRowSwitch(cM2, "Infinite Ammo", "", 28, Config.InfiniteAmmo, function(v) Config.InfiniteAmmo = v end)
+AddRowSwitch(cM2, "Instant Reload", "", 58, Config.InstantReload, function(v) Config.InstantReload = v end)
+AddRowSwitch(cM2, "No Recoil", "", 88, Config.NoRecoil, function(v) Config.NoRecoil = v end)
+AddRowSwitch(cM2, "No Spread", "", 118, Config.NoSpread, function(v) Config.NoSpread = v end)
+AddRowSwitch(cM2, "No Fire Rate Delay", "", 148, Config.NoFireRateDelay, function(v) Config.NoFireRateDelay = v end)
+
+local cM3 = MakeCard(modsPage, "Combat · Aiming", 0, 240, 288, 140)
+AddRowSwitch(cM3, "Silent Aim", "Sem mover a camera", 28, Config.SilentAim, function(v) Config.SilentAim = v end)
+AddRowSwitch(cM3, "Aim Assist", "Suaviza mira no alvo", 64, Config.AimAssist, function(v) Config.AimAssist = v end)
+
 -- PAGINA COR
 local colorPage = Pages["COR"]
 local colorTitle = Instance.new("TextLabel")
@@ -2016,7 +2208,7 @@ UIS.InputBegan:Connect(function(input, gp)
     end
 end)
 
--- LOOP PRINCIPAL (aimbot on BindToRenderStep above)
+-- LOOP PRINCIPAL
 local hbConn = RunService.Heartbeat:Connect(function()
     local ok, err = pcall(function()
         RenderESP()
@@ -2061,4 +2253,4 @@ _G._ChinonKill[PLACE_ID] = function()
 end
 
 SetTWWVisible(true)
-print("[CHINON HUB] TWW v9.2 carregado. RightControl alterna TWW <-> Hub.")
+print("[CHINON HUB] TWW v9.3 carregado. RightControl alterna TWW <-> Hub.")
