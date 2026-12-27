@@ -3,7 +3,7 @@
 -- Roblox multi-game hub. Scripts carregados via HttpGet + loadstring.
 --
 -- Contratos:
---   _G._ChinonKill[placeId]          <- script registra função de unload
+--   _G._ChinonKill[placeId]          <- hub E script registram função de unload
 --   _G._ChinonHub_SetVisible(b)      -> mostra/esconde painel do hub (só UI)
 --   _G._ChinonHub_Exclusive()        -> devolve bool (exclusividade de painéis ligada?)
 --   _G._ChinonTWW_SetVisible(b)      -> TWW expõe; hub chama para mostrar painel do TWW
@@ -25,15 +25,10 @@ local HUB_SUB  = "LOADER · SPY · VELOCITY"
 -- ============================================================
 -- CONFIG — único lugar para trocar a base URL
 -- ============================================================
--- Troque aqui pelo teu usuário/repo/branch reais no GitHub.
--- Exemplo: "https://raw.githubusercontent.com/meuuser/chinon/main"
--- Alternativa sem editar o arquivo: getgenv().CHINON_REPO = "https://..." antes de executar.
 local CONFIG = {
-    repo = getgenv().CHINON_REPO or "https://github.com/arthurcqr/chinonhub/blob/main/main_hub.lua",
+    repo = getgenv().CHINON_REPO or "https://github.com/arthurcqr/chinonhub/main/main_hub.lua",
 }
 
--- Base URLs de fallback: se o primeiro 404, tenta o próximo.
--- Pode deixar vazio ({}), ou colocar seus mirrors (cdn, gitlab, etc.).
 local REPO_FALLBACKS = {
     -- "https://cdn.jsdelivr.net/gh/<user>/<repo>@<branch>",
     -- "https://raw.githubusercontent.com/<user>/<repo>/<branch>",
@@ -72,6 +67,7 @@ local State = {
     },
 }
 
+-- kill table — hub e scripts coexistem aqui
 _G._ChinonKill = _G._ChinonKill or {}
 
 -- ============================================================
@@ -394,7 +390,6 @@ local function httpGet(url)
     return body
 end
 
--- Tenta primeiro a base do CONFIG, depois os fallbacks; retorna primeira resposta válida.
 local function fetchScript(path)
     local bases = { CONFIG.repo }
     for _, b in ipairs(REPO_FALLBACKS) do bases[#bases + 1] = b end
@@ -409,6 +404,13 @@ local function fetchScript(path)
         end
     end
     return nil, lastErr
+end
+
+-- Kill do hub (não sobrescreve kill de script; só registra se não houver)
+local function registerHubKill(fn)
+    if _G._ChinonKill[PLACE_ID] == nil then
+        _G._ChinonKill[PLACE_ID] = fn
+    end
 end
 
 local function loadScript(key)
@@ -448,11 +450,20 @@ end
 local function unloadScript(key)
     local entry = State.loaded[key]
     if not entry then return end
+
+    -- 1) kill registrado no _G pelo script (sobrevive a colisões de load)
+    local gkill = _G._ChinonKill[PLACE_ID]
+    if type(gkill) == "function" then
+        pcall(gkill)
+    end
+
+    -- 2) unload da api retornada
     if entry.api and type(entry.api.Unload) == "function" then
         pcall(entry.api.Unload)
     elseif entry.unload then
         pcall(entry.unload)
     end
+
     State.loaded[key] = nil
 end
 
@@ -659,6 +670,11 @@ local function buildSpyTab(parent)
             add("  " .. key .. "  (panel: " .. (entry.panel and "ok" or "nil") .. ")")
         end
         if loadedCount == 0 then add("  (nenhum)") end
+        add("")
+
+        add("== Kill registry ==")
+        local hasKill = _G._ChinonKill and _G._ChinonKill[PLACE_ID]
+        add("  _G._ChinonKill[PLACE_ID] : " .. (type(hasKill) == "function" and "ok" or "nil"))
         add("")
 
         add("== Workspace scanner ==")
@@ -914,12 +930,43 @@ local function buildHub()
 end
 
 -- ============================================================
+-- Hub unload (kill registrado)
+-- ============================================================
+local function unloadHub()
+    -- derruba todos os scripts carregados
+    for key, _ in pairs(State.loaded) do
+        pcall(unloadScript, key)
+    end
+
+    if State.hubGui then
+        pcall(function() State.hubGui:Destroy() end)
+        State.hubGui = nil
+    end
+    State.hubFrame = nil
+    State.floatBtn = nil
+
+    if _G._ChinonKill[PLACE_ID] == unloadHub then
+        _G._ChinonKill[PLACE_ID] = nil
+    end
+    if _G._ChinonHub_SetVisible == hubSetVisible then
+        _G._ChinonHub_SetVisible = nil
+    end
+    if _G._ChinonHub_Exclusive then
+        _G._ChinonHub_Exclusive = nil
+    end
+end
+
+-- ============================================================
 -- Boot
 -- ============================================================
 local function boot()
     buildHub()
     hubSetVisible(true)
 
+    -- registra kill do hub (só se ainda não há kill — script pode ter registrado antes)
+    registerHubKill(unloadHub)
+
+    -- loop de refresh do spy
     task.spawn(function()
         while State.hubGui and State.hubGui.Parent do
             task.wait(math.max(0.5, State.config.spyRefresh or 2))
