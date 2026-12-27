@@ -3,13 +3,15 @@
 -- ESP / aimbot / scanners. Carregado pelo CHINON HUB via loadstring.
 --
 -- Contratos:
---   _G._ChinonKill[placeId]         = unload (este script registra)
---   _G._ChinonTWW_SetVisible(b)     = mostra/esconde PAINEL (ESP intacto)
---   _G._ChinonTWW_SetEnabled(b)     = liga/desliga ESP/aimbot/overlay
---   _G._ChinonHub_SetVisible(b)     = mostra/esconde hub (chamado pelo back button)
---   _G._ChinonHub_Exclusive()       = devolve bool (exclusividade de painéis)
+--   _G._ChinonKill[placeId][key]   = unload (este script registra com key própria)
+--   _G._ChinonTWW_SetVisible(b)    = mostra/esconde PAINEL (ESP intacto)
+--   _G._ChinonTWW_SetEnabled(b)    = liga/desliga ESP/aimbot/overlay
+--   _G._ChinonTWW_GetState()       = devolve snapshot do estado (Spy Reader)
+--   _G._ChinonTWW_GetEspObjects()  = devolve nº de objetos ESP ativos
+--   _G._ChinonHub_SetVisible(b)    = mostra/esconde hub (back button)
+--   _G._ChinonHub_Exclusive()      = devolve bool (exclusividade de painéis)
 --
--- Retorno: { Name, SetVisible, SetEnabled, Unload }
+-- Retorno: { Name, Key, SetVisible, SetEnabled, GetState, GetEspObjects, Unload }
 
 local Players           = game:GetService("Players")
 local RunService        = game:GetService("RunService")
@@ -21,9 +23,9 @@ local LocalPlayer = Players.LocalPlayer
 local Camera      = Workspace.CurrentCamera
 local PLACE_ID    = game.PlaceId
 
--- ============================================================
--- Config / State
--- ============================================================
+-- key própria deste load — identificada no Spy Reader e no kill slot
+local SCRIPT_KEY = "the_wild_west_" .. tostring(math.random(1000, 9999))
+
 local SCAN_INTERVAL     = 0.25
 local ORE_SCAN_INTERVAL = 0.5
 
@@ -49,8 +51,8 @@ local State = {
 }
 
 local Cache = {
-    rigs        = {},     -- { { rig, role }, ... }
-    ores        = {},     -- { ore, ... }
+    rigs        = {},
+    ores        = {},
     nextRigScan = 0,
     nextOreScan = 0,
 }
@@ -83,9 +85,6 @@ local FOLDER_ROLES = {
     NPC     = "NPC",
 }
 
--- ============================================================
--- Helpers UI
--- ============================================================
 local function round(inst, r)
     local c = Instance.new("UICorner")
     c.CornerRadius = UDim.new(0, r)
@@ -103,7 +102,7 @@ end
 
 local function getGui()
     local gui = Instance.new("ScreenGui")
-    gui.ResetOnSpawn  = false
+    gui.ResetOnSpawn   = false
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.IgnoreGuiInset = true
     local ok = pcall(function() gui.Parent = CoreGui end)
@@ -115,11 +114,9 @@ end
 -- Role detection
 -- ============================================================
 local function getRole(rig, folderRole)
-    -- 1. CollectionService tags
     for _, t in ipairs(CollectionService:GetTags(rig)) do
         if t == "Player" or t == "NPC" or t == "Animal" then return t end
     end
-    -- 2. Attributes
     local a = rig:GetAttribute("Role") or rig:GetAttribute("Type") or rig:GetAttribute("Category")
     if type(a) == "string" then
         local l = a:lower()
@@ -128,7 +125,6 @@ local function getRole(rig, folderRole)
             or l:find("outlaw") or l:find("sheriff") then return "NPC" end
         if l:find("player") then return "Player" end
     end
-    -- 3. Team StringValue
     local team = rig:FindFirstChild("Team")
     if team and team:IsA("StringValue") then
         local v = team.Value:lower()
@@ -137,9 +133,7 @@ local function getRole(rig, folderRole)
             or v:find("outlaw") or v:find("sheriff") then return "NPC" end
         return "Player"
     end
-    -- 4. Player character
     if Players:GetPlayerFromCharacter(rig) then return "Player" end
-    -- 5. Folder fallback
     return folderRole or "NPC"
 end
 
@@ -166,10 +160,7 @@ local function refreshRigs(now)
                     if rig:IsA("Model")
                         and rig:FindFirstChildOfClass("Humanoid")
                         and rig ~= LocalPlayer.Character then
-                        out[#out + 1] = {
-                            rig  = rig,
-                            role = getRole(rig, folderRole),
-                        }
+                        out[#out + 1] = { rig = rig, role = getRole(rig, folderRole) }
                     end
                 end
             end
@@ -205,12 +196,9 @@ end
 -- Overlay GUI
 -- ============================================================
 local overlayGui = getGui()
-overlayGui.Name = "ChinonTWWOverlay"
+overlayGui.Name = "ChinonTWWOverlay_" .. SCRIPT_KEY
 overlayGui.Enabled = false
 
--- ============================================================
--- ESP rig
--- ============================================================
 local function getOrCreateEsp(rig)
     local o = State.espObjects[rig]
     if o then return o end
@@ -283,9 +271,6 @@ local function computeBox(rig)
     return Vector2.new(cx - width * 0.5, topS.Y), Vector2.new(cx + width * 0.5, botS.Y)
 end
 
--- ============================================================
--- ESP update
--- ============================================================
 local function updateEsp(now)
     local vp = Camera.ViewportSize
     local bottomCenter = Vector2.new(vp.X * 0.5, vp.Y)
@@ -315,9 +300,7 @@ local function updateEsp(now)
             local txt = rig.Name
             if role == "Player" then
                 local plr = Players:GetPlayerFromCharacter(rig)
-                if plr then
-                    txt = rig.Name .. " [" .. plr.Name .. "]"
-                end
+                if plr then txt = rig.Name .. " [" .. plr.Name .. "]" end
             end
             if hum then
                 txt = txt .. string.format(" [%d/%d]",
@@ -365,15 +348,11 @@ local function updateEsp(now)
         end
     end
 
-    -- cleanup rigs que saíram
     for rig, _ in pairs(State.espObjects) do
         if not seen[rig] then destroyEsp(rig) end
     end
 end
 
--- ============================================================
--- Ore ESP
--- ============================================================
 local function getOrCreateOre(ore)
     local o = State.oreObjects[ore]
     if o then return o end
@@ -447,10 +426,6 @@ local function updateOres(now)
     end
 end
 
--- ============================================================
--- Aimbot — cam.CFrame:Lerp
--- alpha = 1 - (smooth/10)*0.95
--- ============================================================
 local function aimbotStep(now)
     local vp = Camera.ViewportSize
     local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
@@ -485,9 +460,6 @@ local function aimbotStep(now)
     end
 end
 
--- ============================================================
--- Enable / Disable
--- ============================================================
 local function setEnabled(v)
     State.enabled = v and true or false
     overlayGui.Enabled = State.enabled
@@ -505,7 +477,7 @@ end
 -- Panel
 -- ============================================================
 local panelGui = getGui()
-panelGui.Name = "ChinonTWWPanel"
+panelGui.Name = "ChinonTWWPanel_" .. SCRIPT_KEY
 panelGui.Enabled = false
 
 local function buildPanel()
@@ -616,7 +588,6 @@ local function buildPanel()
     addSwitch("Minérios",    function() return State.config.ores    end, function(v) State.config.ores    = v end)
     addSwitch("Aimbot",      function() return State.config.aimbot  end, function(v) State.config.aimbot  = v end)
 
-    -- smooth
     local srow = Instance.new("Frame")
     srow.Size = UDim2.new(1, 0, 0, 28)
     srow.BackgroundTransparency = 1
@@ -656,7 +627,6 @@ local function buildPanel()
         fill.Size = UDim2.new(nv / 10, 0, 1, 0)
     end)
 
-    -- aimbot part
     local prow = Instance.new("Frame")
     prow.Size = UDim2.new(1, 0, 0, 28)
     prow.BackgroundTransparency = 1
@@ -708,8 +678,35 @@ local function setPanelVisible(v)
     end
 end
 
-_G._ChinonTWW_SetVisible = setPanelVisible
-_G._ChinonTWW_SetEnabled = setEnabled
+local function getState()
+    local nEsp = 0
+    for _ in pairs(State.espObjects) do nEsp = nEsp + 1 end
+    return {
+        enabled       = State.enabled,
+        panelVisible  = State.panelVisible,
+        config        = State.config,
+        espCount      = nEsp,
+        oreCount      = (function()
+            local n = 0
+            for _ in pairs(State.oreObjects) do n = n + 1 end
+            return n
+        end)(),
+        rigCacheCount = #Cache.rigs,
+        oreCacheCount = #Cache.ores,
+    }
+end
+
+local function getEspObjects()
+    local n = 0
+    for _ in pairs(State.espObjects) do n = n + 1 end
+    for _ in pairs(State.oreObjects) do n = n + 1 end
+    return n
+end
+
+_G._ChinonTWW_SetVisible   = setPanelVisible
+_G._ChinonTWW_SetEnabled   = setEnabled
+_G._ChinonTWW_GetState     = getState
+_G._ChinonTWW_GetEspObjects = getEspObjects
 
 -- ============================================================
 -- Render loop
@@ -720,7 +717,6 @@ local renderConn = RunService.RenderStepped:Connect(function()
     updateEsp(now)
     updateOres(now)
     if State.config.aimbot then
-        -- garante que o cache de rigs está fresco antes do aimbot
         refreshRigs(now)
         aimbotStep(now)
     end
@@ -737,20 +733,32 @@ local function unload()
     for ore, _ in pairs(State.oreObjects) do destroyOre(ore) end
     pcall(function() overlayGui:Destroy() end)
     pcall(function() panelGui:Destroy() end)
+
     if _G._ChinonTWW_SetVisible == setPanelVisible then _G._ChinonTWW_SetVisible = nil end
     if _G._ChinonTWW_SetEnabled == setEnabled     then _G._ChinonTWW_SetEnabled = nil end
-    if _G._ChinonKill[PLACE_ID] == unload          then _G._ChinonKill[PLACE_ID] = nil end
+    if _G._ChinonTWW_GetState == getState         then _G._ChinonTWW_GetState = nil end
+    if _G._ChinonTWW_GetEspObjects == getEspObjects then _G._ChinonTWW_GetEspObjects = nil end
+
+    local slot = _G._ChinonKill and _G._ChinonKill[PLACE_ID]
+    if type(slot) == "table" and slot[SCRIPT_KEY] == unload then
+        slot[SCRIPT_KEY] = nil
+    end
 end
 
+-- registra kill por script (não sobrescreve outros scripts do mesmo placeId)
 _G._ChinonKill = _G._ChinonKill or {}
-_G._ChinonKill[PLACE_ID] = unload
+_G._ChinonKill[PLACE_ID] = _G._ChinonKill[PLACE_ID] or {}
+_G._ChinonKill[PLACE_ID][SCRIPT_KEY] = unload
 
--- auto-enable ao carregar (screenshot: CARREGADO + ESP ativo)
+-- auto-enable ao carregar
 setEnabled(true)
 
 return {
-    Name       = "THE WILD WEST",
-    SetVisible = setPanelVisible,
-    SetEnabled = setEnabled,
-    Unload     = unload,
+    Name           = "THE WILD WEST",
+    Key            = SCRIPT_KEY,
+    SetVisible     = setPanelVisible,
+    SetEnabled     = setEnabled,
+    GetState       = getState,
+    GetEspObjects  = getEspObjects,
+    Unload         = unload,
 }
