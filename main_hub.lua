@@ -1,38 +1,12 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores
--- CHINON HUB v10.0 — Loader + Spy Reader + Kill + Toggle flutuante.
+-- CHINON HUB v10.1 — Loader + Spy Reader + Kill + Toggle flutuante.
 -- ===== REGRA DE OURO (NÃO QUEBRAR) =====
 -- 1) ENQUANTO O LOADER ESTIVER VISÍVEL, NENHUM SCRIPT DE JOGO RODA.
---    Nenhum ESP, aimbot, scanner, hook de jogo, nada. O loader é uma sala de espera.
 -- 2) AO APERTAR "CARREGAR", O LOADER SE ESCONDE E O SCRIPT ESCOLHIDO ASSUME.
---    Não há volta automática para o loader na mesma seção/execução.
--- 3) PARA VOLTAR AO LOADER NA MESMA EXECUÇÃO:
---    SOMENTE via Config -> botão "HUB (Kill Script)".
---    Isso dá kill no script rodado (chama _G._ChinonKill[placeId]),
---    mantém o loader aberto, e NÃO recarrega nada automaticamente.
--- 4) FUTURO SISTEMA DE KEY: o estado "script ativo" vs "loader visível"
---    deve ser persistido no loader (ex: _G._ChinonActiveEntry) para que
---    a key saiba se o usuário já passou pelo loader nesta execução.
+-- 3) VOLTAR AO LOADER NA MESMA EXECUÇÃO: SOMENTE via Config -> "HUB (Kill Script)".
+--    Isso dá kill no script rodado, mantém o loader aberto, não recarrega nada.
+-- 4) FUTURO SISTEMA DE KEY: estado em _G._ChinonLoaderState.
 -- ========================================
--- Fluxo:
---   1) Hub abre sem executar nenhum script de jogo.
---   2) "Carregar" baixa/compila/roda apenas o script clicado.
---   3) Ao carregar TWW, hub esconde e chama _G._ChinonTWW_OpenMenu().
---   4) "Descarregar" chama _G._ChinonKill[placeId] e limpa o registro.
---   5) "KILL HUB" mata todos os scripts carregados, desfaz hook do spy, destrói GUI.
--- Exclusividade:
---   Hub.SetVisible(true) -> TWW.SetVisible(false)
---   TWW.SetVisible(true) -> Hub.SetVisible(false)
--- Keybinds:
---   F1           = alterna Hub
---   RightControl = alterna TWW <-> Hub (lado TWW) -- só funciona com script ativo
--- Toggle flutuante:
---   Botão "C" aparece com Hub escondido; clicar abre o Hub.
---   (O botão "C" só deve aparecer quando o Hub estiver escondido por minimizar,
---    NÃO quando um script de jogo estiver ativo. Ver SetHubVisible.)
--- Spy Reader:
---   Spy interno via hookmetamethod(__namecall) em FireServer/InvokeServer.
---   "Exportar" copia relatório para clipboard + salva ChinonSpy_<PlaceId>.txt.
--- ==================================
 
 local Players    = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -94,13 +68,8 @@ local Registry = {
 }
 
 -- ============================================================
--- ESTADO PERSISTENTE DO LOADER (para futuro sistema de key)
+-- ESTADO PERSISTENTE DO LOADER
 -- ============================================================
--- _G._ChinonLoaderState = {
---     activeEntry = nil,   -- entry carregada (nome)
---     loaderVisible = true,
---     keyPassed = false,   -- futuro: se a key já foi validada nesta execução
--- }
 _G._ChinonLoaderState = _G._ChinonLoaderState or {
     activeEntry = nil,
     loaderVisible = true,
@@ -192,10 +161,11 @@ local function RunScriptFor(entry, silent)
     return true
 end
 
--- SPY READER
+-- SPY READER (declarações forward para evitar nil call)
 local SpyLogs = {}
 local internalSpyOn = false
 local internalSpyHook = nil
+local refreshSpyUI  -- forward declaration
 
 local function StringifyValue(v, depth)
     depth = depth or 0
@@ -514,8 +484,6 @@ for i, entry in ipairs(Registry) do
     loadBtn.MouseButton1Click:Connect(function()
         local ok, err = RunScriptFor(entry, false)
         if ok then
-            -- REGRA DE OURO: ao carregar, o loader se esconde e o script assume.
-            -- Não volta mais para o loader na mesma execução, exceto via Config -> HUB (Kill Script).
             SetHubVisible(false, true)
             if entry.placeId == game.PlaceId then
                 if _G._ChinonTWW_OpenMenu then pcall(_G._ChinonTWW_OpenMenu) end
@@ -533,7 +501,6 @@ for i, entry in ipairs(Registry) do
     Instance.new("UICorner", unloadBtn).CornerRadius = UDim.new(0, 6)
     unloadBtn.MouseButton1Click:Connect(function()
         KillEntry(entry, false)
-        -- Se era o script ativo, o loader volta a aparecer (via kill), mas não recarrega nada.
         if _G._ChinonLoaderState.activeEntry == nil then
             SetHubVisible(true, false)
         end
@@ -599,191 +566,3 @@ spyExport.MouseButton1Click:Connect(function()
     if type(setclipboard) == "function" then pcall(setclipboard, txt) end
     if type(writefile) == "function" then
         pcall(writefile, "ChinonSpy_" .. tostring(game.PlaceId) .. ".txt", txt)
-    end
-    print("[CHINON HUB] Spy exportado (" .. tostring(#SpyLogs) .. " logs).")
-end)
-
-spyClear.MouseButton1Click:Connect(function()
-    SpyLogs = {}
-    refreshSpyUI()
-end)
-
-local spyList = Instance.new("ScrollingFrame")
-spyList.Size = UDim2.new(1, -24, 0, 360); spyList.Position = UDim2.new(0, 12, 0, 80)
-spyList.BackgroundTransparency = 1; spyList.BorderSizePixel = 0; spyList.ScrollBarThickness = 3
-spyList.CanvasSize = UDim2.new(0, 0, 0, 0); spyList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-spyList.Parent = spyPage
-local spyLayout = Instance.new("UIListLayout")
-spyLayout.Padding = UDim.new(0, 4)
-spyLayout.SortOrder = Enum.SortOrder.LayoutOrder
-spyLayout.Parent = spyList
-
-local function refreshSpyUI()
-    for _, c in ipairs(spyList:GetChildren()) do
-        if c:IsA("Frame") then c:Destroy() end
-    end
-    for i, info in ipairs(SpyLogs) do
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -4, 0, 44); row.BackgroundColor3 = Theme.panel2
-        row.BorderSizePixel = 0; row.LayoutOrder = i; row.Parent = spyList
-        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
-        local l1 = Instance.new("TextLabel")
-        l1.Size = UDim2.new(1, -12, 0, 16); l1.Position = UDim2.new(0, 6, 0, 4)
-        l1.BackgroundTransparency = 1
-        l1.Text = tostring(info.remoteName or "?") .. " · " .. tostring(info.direction)
-        l1.TextColor3 = Theme.text; l1.Font = Enum.Font.GothamBold; l1.TextSize = 11
-        l1.TextXAlignment = Enum.TextXAlignment.Left; l1.Parent = row
-        local l2 = Instance.new("TextLabel")
-        l2.Size = UDim2.new(1, -12, 0, 16); l2.Position = UDim2.new(0, 6, 0, 22)
-        l2.BackgroundTransparency = 1
-        l2.Text = info.argsStr and info.argsStr:sub(1, 90) or "(sem args)"
-        l2.TextColor3 = Theme.textMute; l2.Font = Enum.Font.Gotham; l2.TextSize = 9
-        l2.TextXAlignment = Enum.TextXAlignment.Left; l2.Parent = row
-    end
-end
-
--- CONFIG PAGE
-local cfgPage = Pages["CONFIG"]
-local cfgTitle = Instance.new("TextLabel")
-cfgTitle.Size = UDim2.new(1, -24, 0, 28); cfgTitle.Position = UDim2.new(0, 12, 0, 4)
-cfgTitle.BackgroundTransparency = 1; cfgTitle.Text = "CONFIG"
-cfgTitle.TextColor3 = Color3.fromRGB(245, 85, 95); cfgTitle.Font = Enum.Font.GothamBlack; cfgTitle.TextSize = 20
-cfgTitle.TextXAlignment = Enum.TextXAlignment.Left; cfgTitle.Parent = cfgPage
-
-local cInfo = MakeCard(cfgPage, "INFORMACOES", 0, 40, 560, 160)
-local infoLbl = Instance.new("TextLabel")
-infoLbl.Size = UDim2.new(1, -24, 1, -44); infoLbl.Position = UDim2.new(0, 12, 0, 34)
-infoLbl.BackgroundTransparency = 1
-infoLbl.Text = "Executor: " .. EXEC_NAME
-    .. "\nJogo: " .. GameInfo.name .. " (" .. tostring(GameInfo.placeId) .. ")"
-    .. "\nKeybind Hub: F1  ·  TWW <-> Hub: RightControl"
-    .. "\nToggle flutuante: botao 'C' no canto"
-    .. "\nCapacidades: loadstring=" .. tostring(Cap.loadstring) .. " writefile=" .. tostring(Cap.writefile)
-infoLbl.TextColor3 = Theme.textDim; infoLbl.Font = Enum.Font.Gotham; infoLbl.TextSize = 11
-infoLbl.TextXAlignment = Enum.TextXAlignment.Left; infoLbl.TextYAlignment = Enum.TextYAlignment.Top; infoLbl.Parent = cInfo
-
-local cKill = MakeCard(cfgPage, "ACOES", 0, 210, 560, 100)
-local killBtn = Instance.new("TextButton")
-killBtn.Size = UDim2.new(0, 160, 0, 32); killBtn.Position = UDim2.new(0, 12, 0, 36)
-killBtn.BackgroundColor3 = Color3.fromRGB(190, 45, 50); killBtn.Text = "KILL HUB"
-killBtn.TextColor3 = Color3.fromRGB(255, 255, 255); killBtn.Font = Enum.Font.GothamBold; killBtn.TextSize = 11
-killBtn.AutoButtonColor = false; killBtn.Parent = cKill
-Instance.new("UICorner", killBtn).CornerRadius = UDim.new(0, 7)
-killBtn.MouseButton1Click:Connect(function()
-    for name, _ in pairs(loadedScripts) do
-        local e = FindEntryByName(name)
-        if e then KillEntry(e, true) end
-    end
-    if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then
-        pcall(_G._ChinonKill[game.PlaceId])
-    end
-    if internalSpyHook then
-        internalSpyOn = false
-        pcall(function() hookmetamethod(game, "__namecall", internalSpyHook) end)
-        internalSpyHook = nil
-    end
-    pcall(function() Gui:Destroy() end)
-    _G._ChinonHub_SetVisible = nil
-    _G._ChinonHub_SwitchToHub = nil
-    _G._ChinonHub_OpenMenu = nil
-    _G._ChinonHub_Toggle = nil
-    print("[CHINON HUB] Hub encerrado por completo.")
-end)
-
--- REGRA DE OURO: botão para voltar ao loader na mesma execução.
--- Dá kill no script rodado, mantém só o loader aberto, não recarrega nada.
-local cBack = MakeCard(cfgPage, "VOLTAR AO LOADER (KILL SCRIPT)", 0, 320, 560, 100)
-local backBtn = Instance.new("TextButton")
-backBtn.Size = UDim2.new(0, 220, 0, 32); backBtn.Position = UDim2.new(0, 12, 0, 36)
-backBtn.BackgroundColor3 = Theme.blue; backBtn.Text = "HUB (Kill Script)"
-backBtn.TextColor3 = Color3.fromRGB(255, 255, 255); backBtn.Font = Enum.Font.GothamBold; backBtn.TextSize = 11
-backBtn.AutoButtonColor = false; backBtn.Parent = cBack
-Instance.new("UICorner", backBtn).CornerRadius = UDim.new(0, 7)
-backBtn.MouseButton1Click:Connect(function()
-    -- Mata o script ativo, mantém loader aberto, não recarrega nada.
-    for name, _ in pairs(loadedScripts) do
-        local e = FindEntryByName(name)
-        if e then KillEntry(e, true) end
-    end
-    if _G._ChinonKill and _G._ChinonKill[game.PlaceId] then
-        pcall(_G._ChinonKill[game.PlaceId])
-    end
-    _G._ChinonLoaderState.activeEntry = nil
-    SetHubVisible(true, false)
-    print("[CHINON HUB] Voltou ao loader (script morto, loader aberto).")
-end)
-
--- FLOATING TOGGLE BUTTON
-local ToggleBtn = Instance.new("TextButton")
-ToggleBtn.Name = "ChinonToggle"
-ToggleBtn.Size = UDim2.new(0, 40, 0, 40)
-ToggleBtn.Position = UDim2.new(0, 20, 0, 160)
-ToggleBtn.BackgroundColor3 = Color3.fromRGB(18, 18, 22)
-ToggleBtn.Text = "C"
-ToggleBtn.TextColor3 = Theme.accent
-ToggleBtn.Font = Enum.Font.GothamBlack
-ToggleBtn.TextSize = 20
-ToggleBtn.AutoButtonColor = false
-ToggleBtn.Draggable = true
-ToggleBtn.Visible = false
-ToggleBtn.Parent = Gui
-Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 10)
-local strokeToggle = Instance.new("UIStroke"); strokeToggle.Color = Theme.accent; strokeToggle.Thickness = 1.5; strokeToggle.Parent = ToggleBtn
-
-local hubVisible = true
-
--- REGRA DE OURO: SetHubVisible(v, fromScriptLoad)
--- fromScriptLoad = true quando o loader está sendo escondido por causa de "Carregar".
--- Nesse caso, o ToggleBtn "C" NÃO aparece (o script assumiu; nada de loader na tela).
--- fromScriptLoad = false quando o usuário minimizou/fechou o loader manualmente.
-local function SetHubVisible(v, fromScriptLoad)
-    hubVisible = v
-    Main.Visible = v
-    _G._ChinonLoaderState.loaderVisible = v
-    if v then
-        ToggleBtn.Visible = false
-        if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
-    else
-        if fromScriptLoad then
-            -- Script assumiu: nada de botão "C" flutuando por cima do jogo
-            ToggleBtn.Visible = false
-        else
-            -- Usuário minimizou/fechou manualmente: pode reabrir pelo "C"
-            ToggleBtn.Visible = true
-        end
-    end
-end
-
--- Exposições para o script de jogo e para o toggle
-_G._ChinonHub_SetVisible = SetHubVisible
-_G._ChinonHub_SwitchToHub = function() SetHubVisible(true, false) end
-_G._ChinonHub_OpenMenu = function() SetHubVisible(true, false) end
-_G._ChinonHub_Toggle = function()
-    -- Toggle global: só funciona se o script ativo permitir (CTRL direito no lado TWW)
-    SetHubVisible(not hubVisible, false)
-end
-
-ToggleBtn.MouseButton1Click:Connect(function()
-    SetHubVisible(true, false)
-end)
-
-MinBtn.MouseButton1Click:Connect(function() SetHubVisible(false, false) end)
-CloseBtn.MouseButton1Click:Connect(function() SetHubVisible(false, false) end)
-
-UIS.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.F1 then
-        SetHubVisible(not hubVisible, false)
-    end
-end)
-
-task.spawn(function()
-    while Gui.Parent do
-        task.wait(1.0)
-        pcall(refreshSpyUI)
-    end
-end)
-
-SelectTab("JOGOS")
-SetHubVisible(true, false)
-print("[CHINON HUB] v10.0 carregado. Regra de ouro ativa: loader não coexiste com script.")
