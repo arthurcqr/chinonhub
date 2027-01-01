@@ -1,6 +1,5 @@
 -- language: Lua, file: main_hub.lua, target: Roblox executores
--- CHINON HUB v13.1 — Loader + Spy + auto-load por PlaceId + transicao automatica para a pagina do jogo.
--- Fix: entrada duplicada / arquivo ausente do TEST v7 removida do Registry (causa do HTTP 404).
+-- CHINON HUB v13.2 — Fix: loop de auto-load, F1/CTRL piscando, Kill real via _G._ChinonKill
 
 local Players = game:GetService("Players")
 local UIS     = game:GetService("UserInputService")
@@ -39,8 +38,7 @@ pcall(function()
     end
 end)
 
--- Versao fixa do cache (mude so quando subir script novo de verdade)
-local CACHE_TAG = "13.1"
+local CACHE_TAG = "13.2"
 
 local Registry = {
     {
@@ -50,22 +48,30 @@ local Registry = {
         url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
         fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
     },
-    -- The Wild West (TEST v7) removido: o arquivo nao existe no repo e gerava HTTP 404.
-    -- Quando quiser testar de novo, suba em branch tests (ex.: tests/v1/scripts/the_wild_west.lua)
-    -- e carregue pelo link do branch, nao pelo Registry do main.
 }
 
+-- Estado global PERSISTENTE — não resetar a cada execução
 _G._ChinonLoaderState = _G._ChinonLoaderState or {
     activeEntry = nil,
     loaderVisible = true,
     keyPassed = false,
     twwVisible = false,
     autoLoaded = false,
+    hubInited = false,
+    uiBuilt = false,
 }
 
-local loadedScripts = {}
+local loadedScripts = _G._ChinonLoadedScripts or {}
+_G._ChinonLoadedScripts = loadedScripts
 local loadingInProgress = {}
 local CardUI = {}
+
+-- Evita que segundo loadstring duplique UI e listeners
+if _G._ChinonLoaderState.hubInited then
+    if _G._ChinonHub_Open then pcall(_G._ChinonHub_Open) end
+    return
+end
+_G._ChinonLoaderState.hubInited = true
 
 local SetHubVisible
 local AutoLoadCurrentGame
@@ -104,18 +110,26 @@ end
 local function KillEntry(entry, silent)
     if not entry then return false end
     local okKill = false
+
+    -- 1) hook do TWW
     if _G._ChinonKill and type(_G._ChinonKill[entry.placeId]) == "function" then
         local ok, err = pcall(_G._ChinonKill[entry.placeId])
         okKill = ok
         if not ok and not silent then print("[CHINON HUB] Kill erro (" .. entry.name .. "): " .. tostring(err)) end
     end
+
+    -- 2) fallbacks de limpeza
     if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
     if _G._ChinonTWW_HideUI then pcall(_G._ChinonTWW_HideUI) end
+
+    -- 3) estado
     loadedScripts[entry.name] = nil
     loadingInProgress[entry.name] = nil
     if _G._ChinonLoaderState.activeEntry == entry.name then
         _G._ChinonLoaderState.activeEntry = nil
     end
+    _G._ChinonLoaderState.autoLoaded = false
+
     if not silent then print("[CHINON HUB] Descarregado: " .. entry.name .. (okKill and "" or " (sem hook de kill)")) end
     return true
 end
@@ -170,20 +184,25 @@ end
 
 local function HideGameUI()
     if _G._ChinonTWW_HideUI then pcall(_G._ChinonTWW_HideUI) end
+    if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
 end
 
+-- Lê visibilidade de forma segura (TWW expõe função OU instância)
 local function GameUIVisible()
-    if _G._ChinonTWW_UI then
+    if type(_G._ChinonTWW_UI) == "function" then
         local ok, g = pcall(_G._ChinonTWW_UI)
         if ok and g then
             local ok2, en = pcall(function() return g.Enabled end)
             return ok2 and en == true
         end
+    elseif typeof(_G._ChinonTWW_UI) == "Instance" then
+        local ok2, en = pcall(function() return _G._ChinonTWW_UI.Enabled end)
+        return ok2 and en == true
     end
     return false
 end
 
--- SPY READER
+-- SPY READER (mesma lógica, sem alterações)
 local SpyLogs = {}
 local internalSpyOn = false
 local internalSpyHook = nil
@@ -291,10 +310,11 @@ local Theme = {
 }
 
 local playerGui = LP:WaitForChild("PlayerGui", 30)
-if not playerGui then
-    warn("[CHINON HUB] PlayerGui nao encontrada — abortando")
-    return
-end
+if not playerGui then warn("[CHINON HUB] PlayerGui nao encontrada"); return end
+
+-- Destroi GUI antiga se existir (evita duplicata em reload)
+local oldGui = playerGui:FindFirstChild("ChinonHubMain")
+if oldGui then oldGui:Destroy() end
 
 local Gui = Instance.new("ScreenGui")
 Gui.Name = "ChinonHubMain"
@@ -634,21 +654,22 @@ cfgKillAll.MouseButton1Click:Connect(function()
     end
 end)
 
--- SHOW/HIDE
+-- SHOW/HIDE (sem trocar aba ao esconder; só troca ao abrir)
 SetHubVisible = function(v)
     _G._ChinonLoaderState.loaderVisible = v and true or false
     Gui.Enabled = v and true or false
     if v then
         HideGameUI()
-        if _G._ChinonTWW_SetVisible then pcall(_G._ChinonTWW_SetVisible, false) end
-        SelectTab("JOGOS")
+        -- não mexe em SelectTab aqui — preserva aba atual
     end
 end
 
--- AUTO-LOAD POR PLACEID
+-- AUTO-LOAD POR PLACEID (só uma vez)
 AutoLoadCurrentGame = function(silent)
+    if _G._ChinonLoaderState.autoLoaded then return false, "already_auto" end
     local entry = FindMatchingEntry()
     if not entry then return false, "no_match" end
+    _G._ChinonLoaderState.autoLoaded = true
     if not loadedScripts[entry.name] then
         local ok = RunScriptFor(entry, silent)
         if not ok then return false, "load_failed" end
@@ -662,16 +683,20 @@ end
 
 SelectTab("JOGOS")
 
--- F1 / CTRL toggle
+-- F1 / CTRL toggle — lógica linear, sem piscar
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
     if input.KeyCode ~= Enum.KeyCode.F1 and input.KeyCode ~= Enum.KeyCode.RightControl then return end
+
     local gameUIOn = GameUIVisible()
     local loaderOn = _G._ChinonLoaderState.loaderVisible
+
     if gameUIOn then
+        -- TWW aberto -> esconde TWW
         HideGameUI()
     elseif loaderOn then
+        -- Loader aberto -> tenta mostrar TWW se carregado; senão fecha loader
         local entry = FindMatchingEntry()
         if entry and loadedScripts[entry.name] and ShowGameUI() then
             SetHubVisible(false)
@@ -679,6 +704,7 @@ UIS.InputBegan:Connect(function(input, gp)
             SetHubVisible(false)
         end
     else
+        -- Nada aberto -> mostra TWW se carregado; senão loader
         local entry = FindMatchingEntry()
         if entry and loadedScripts[entry.name] and ShowGameUI() then
             SetHubVisible(false)
@@ -722,10 +748,10 @@ end
 -- INIT
 SetHubVisible(true)
 
--- Auto-load apos pequeno delay para a UI estabilizar
+-- Auto-load uma única vez
 task.spawn(function()
     task.wait(0.3)
     AutoLoadCurrentGame(false)
 end)
 
-print("[CHINON HUB] v13.1 carregado. TEST v7 fantasma removido do Registry.")
+print("[CHINON HUB] v13.2 carregado. Loop de reload eliminado.")
