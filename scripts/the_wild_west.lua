@@ -1,5 +1,5 @@
 -- language: Lua, file: the_wild_west.lua, target: Roblox executores
--- CHINON HUB TWW — Modulo completo (UI + ESP + Aimbot + Silent Aim + Radar + Misc + Kill Hook)
+-- CHINON HUB TWW — Modulo completo: UI reorganizada + ESP + Evento Natal + Silent Aim + Character
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -30,33 +30,38 @@ local hookfunction = hookfunction or (hookmetamethod and function(f, h) return f
 local restorefunction = restorefunction
 
 -- ============================================================
--- CONFIG E ESTADO
+-- CONFIG
 -- ============================================================
 local Config = {
-    -- Entidades
+    -- ESP · Entidades
     ESP_Players = false, ESP_NPC = false, ESP_NPCAI = false, ESP_Animals = false,
     ESP_Legendary = false, ESP_Thunder = false, ESP_Horse = false, ESP_NormalAnimal = false,
-    -- Itens
+    -- ESP · Evento Natal
+    ESP_Event = false, ESP_EventElf = true, ESP_EventKrampus = true, ESP_EventPolarBear = true,
+    -- ESP · Itens
     ESP_Ores = false, ESP_Loot = false, ESP_Money = false, ESP_Bounty = false, ESP_Props = false,
-    -- Visual
+    -- ESP · Visual
     ESP_Chams = false, ESP_Box = false, ESP_BoxFill = false, ESP_HeadCircle = false,
     ESP_HeadPoint = false, ESP_Bones = false, ESP_Tracers = false, ESP_HealthBar = false,
-    ESP_Health = false, ESP_Distance = false,
-    -- Limites
+    ESP_Health = false, ESP_Distance = false, ESP_Nametag = false,
+    -- ESP · Limites
     MaxPlayerDist = 1000, MaxNPCDist = 1000, MaxAnimalDist = 1500, MaxOreDist = 800, MaxLootDist = 800,
     -- Aimbot
     AimbotEnabled = false, AimbotKey = "MouseButton2", AimbotHitPart = "Head",
     AimbotSmooth = 1, AimbotFOV = 200, AimbotMaxDist = 500, ShowFOV = false,
     AimbotVisibleOnly = false, AimbotIgnoreDead = true, AimbotExcludeFriends = true,
     AimbotRecoilControl = false, AimbotPlayers = true, AimbotNPC = false,
-    AimbotHostileNPCOnly = false, AimbotAnimals = false,
-    -- Misc
-    Fullbright = false, NoFog = false, NoRagdoll = false, InfiniteStamina = false,
-    NoFallDamage = false, InfiniteAmmo = false, InstantReload = false, NoRecoil = false,
-    NoSpread = false, NoFireRateDelay = false, AimAssist = false,
+    AimbotHostileNPCOnly = false, AimbotAnimals = false, AimbotEvent = true,
     -- Silent Aim
     SilentAim = false, SilentAimFOV = 300, SilentAimWallcheck = false,
-    SilentAimPlayers = true, SilentAimNPC = true, SilentAimAnimals = true,
+    SilentAimPlayers = true, SilentAimNPC = true, SilentAimAnimals = true, SilentAimEvent = true,
+    -- Character
+    InfiniteStamina = false, NoRagdoll = false, NoFallDamage = false,
+    AntiFling = false, FastRun = false, SemiGod = false,
+    -- Misc
+    Fullbright = false, NoFog = false,
+    InfiniteAmmo = false, InstantReload = false, NoRecoil = false,
+    NoSpread = false, NoFireRateDelay = false, AimAssist = false,
     -- Auto Mine
     AutoMine = false, AutoMineMode = "pathfind", AutoMineRadius = 500,
     -- Radar
@@ -67,9 +72,11 @@ local TwwUI = {}
 local Connections = {}
 local Drawings = {}
 local Highlights = {}
-local RadarDots = {}
 local SilentAimOldInit = nil
 local SilentAimHookActive = false
+local StaminaConn = nil
+local RagdollConn = nil
+local FlingConn = nil
 
 local function Track(conn)
     table.insert(Connections, conn)
@@ -77,7 +84,7 @@ local function Track(conn)
 end
 
 -- ============================================================
--- REFERENCIAS DO JOGO (WORKSPACE_Entities, Utils, ProjectileHandler)
+-- REFERENCIAS DO JOGO
 -- ============================================================
 local we = Workspace:FindFirstChild("WORKSPACE_Entities")
 local AnimalsFolder = we and we:FindFirstChild("Animals")
@@ -98,6 +105,40 @@ rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = true
 
 -- ============================================================
+-- EVENTO NATAL — deteccao
+-- ============================================================
+local EVENT_KEYWORDS = {
+    Elf = { "elf", "elfo", "elfos", "santa_elf" },
+    Krampus = { "krampus", "kram" },
+    PolarBear = { "polar", "bear", "urso", "ursinho", "ice_bear", "snow_bear" },
+}
+
+local function MatchesKeywords(name, list)
+    local lower = name:lower()
+    for _, kw in ipairs(list) do
+        if lower:find(kw, 1, true) then return true end
+    end
+    return false
+end
+
+local function GetEventType(char)
+    if not char then return nil end
+    local n = char.Name
+    if MatchesKeywords(n, EVENT_KEYWORDS.Krampus) then return "Krampus" end
+    if MatchesKeywords(n, EVENT_KEYWORDS.PolarBear) then return "PolarBear" end
+    if MatchesKeywords(n, EVENT_KEYWORDS.Elf) then return "Elf" end
+    -- Tambem checa descendentes diretos (Humanoid/Head podem ter nome do mob)
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("Humanoid") or d:IsA("StringValue") then
+            if MatchesKeywords(d.Name, EVENT_KEYWORDS.Krampus) then return "Krampus" end
+            if MatchesKeywords(d.Name, EVENT_KEYWORDS.PolarBear) then return "PolarBear" end
+            if MatchesKeywords(d.Name, EVENT_KEYWORDS.Elf) then return "Elf" end
+        end
+    end
+    return nil
+end
+
+-- ============================================================
 -- UTIL: VISIBILIDADE + TARGET
 -- ============================================================
 local function GetLocalChar()
@@ -110,9 +151,7 @@ local function IsPartVisible(part, origin)
     local char = GetLocalChar()
     if not char then return false end
     local ignoreList
-    local ok = pcall(function()
-        ignoreList = rawget(Utils, "GetIgnoreList")({})
-    end)
+    local ok = pcall(function() ignoreList = rawget(Utils, "GetIgnoreList")({}) end)
     if not ok or not ignoreList then return false end
     rayParams.FilterDescendantsInstances = ignoreList
     local dir = part.Position - origin
@@ -121,7 +160,7 @@ local function IsPartVisible(part, origin)
     return result.Instance:IsDescendantOf(part.Parent)
 end
 
-local function IsValidSilentTarget(char)
+local function IsValidTarget(char)
     if not char or not char:IsA("Model") then return false end
     if char.Name == LP.Name then return false end
     if char:FindFirstChild("Owner") and char.Owner.Value == LP then return false end
@@ -131,28 +170,37 @@ local function IsValidSilentTarget(char)
     return true
 end
 
-local function CollectSilentTargets()
+local function CollectTargets(includeEvent)
     local list = {}
     if not we then return list end
     if Config.SilentAimPlayers and PlayersFolder then
         for _, char in ipairs(PlayersFolder:GetChildren()) do
-            if IsValidSilentTarget(char) then table.insert(list, char) end
+            if IsValidTarget(char) then table.insert(list, char) end
         end
     end
     if Config.SilentAimAnimals and AnimalsFolder then
         for _, char in ipairs(AnimalsFolder:GetChildren()) do
-            if IsValidSilentTarget(char) then table.insert(list, char) end
+            if IsValidTarget(char) then table.insert(list, char) end
         end
     end
     if Config.SilentAimNPC and NPCsFolder then
         for _, group in ipairs(NPCsFolder:GetChildren()) do
             if group.ClassName == "Model" and group:FindFirstChildOfClass("Humanoid") then
-                if IsValidSilentTarget(group) then table.insert(list, group) end
+                if IsValidTarget(group) then table.insert(list, group) end
             else
                 for _, char in ipairs(group:GetChildren()) do
                     if char.ClassName == "Model" and char:FindFirstChildOfClass("Humanoid") then
-                        if IsValidSilentTarget(char) then table.insert(list, char) end
+                        if IsValidTarget(char) then table.insert(list, char) end
                     end
+                end
+            end
+        end
+    end
+    if includeEvent and Config.ESP_Event then
+        for _, inst in ipairs(Workspace:GetDescendants()) do
+            if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") and inst ~= LP.Character then
+                if GetEventType(inst) then
+                    if IsValidTarget(inst) then table.insert(list, inst) end
                 end
             end
         end
@@ -164,19 +212,15 @@ local function GetTargetPart(char)
     return char:FindFirstChild("Head") or char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
 end
 
--- Retorna a parte do alvo mais próximo dentro do FOV (ou nil)
 local function FindSilentAimTarget(origin)
     if not Config.SilentAim then return nil end
     local cam = Workspace.CurrentCamera
     if not cam then return nil end
-    local center = UIS:GetMouseLocation()
     local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
-    if isMobile then
-        center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-    end
+    local center = isMobile and Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2) or UIS:GetMouseLocation()
     local bestPart, bestDist = nil, Config.SilentAimFOV
 
-    for _, char in ipairs(CollectSilentTargets()) do
+    for _, char in ipairs(CollectTargets(Config.SilentAimEvent)) do
         local part = GetTargetPart(char)
         if part then
             local pos, onScreen = cam:WorldToViewportPoint(part.Position)
@@ -201,7 +245,7 @@ local function FindSilentAimTarget(origin)
 end
 
 -- ============================================================
--- HOOK NO PROJECTILE HANDLER (SILENT AIM)
+-- SILENT AIM HOOK
 -- ============================================================
 local function InstallSilentAimHook()
     if SilentAimHookActive or not ProjectileHandler then return false end
@@ -221,15 +265,13 @@ local function InstallSilentAimHook()
                     local predicted = targetPart.Position
                         + targetPart.AssemblyLinearVelocity * time
                         + Vector3.new(0, 32, 0) * 0.5 * (time ^ 2)
-                    local dir = (predicted - origin).Unit
-                    rawset(args, "direction", dir)
+                    rawset(args, "direction", (predicted - origin).Unit)
                     return old(self, projectileType, projData, args, ...)
                 end
             end
         end
         return old(self, projectileType, projData, args, ...)
     end)))
-
     SilentAimOldInit = old
     SilentAimHookActive = true
     return true
@@ -238,24 +280,91 @@ end
 local function RemoveSilentAimHook()
     if not SilentAimHookActive then return end
     if restorefunction and SilentAimOldInit and ProjectileHandler then
-        pcall(function()
-            restorefunction(rawget(ProjectileHandler, "InitProjectiles"), SilentAimOldInit)
-        end)
+        pcall(function() restorefunction(rawget(ProjectileHandler, "InitProjectiles"), SilentAimOldInit) end)
     end
     SilentAimHookActive = false
     SilentAimOldInit = nil
 end
 
 -- ============================================================
--- AMBIENTE / LIGHTING
+-- CHARACTER MODULE (Infinite Stamina, No Ragdoll, Anti-Fling, Semi-God)
+-- ============================================================
+local originalWalkSpeed = nil
+local originalHipHeight = nil
+
+local function ApplyCharacterState()
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+
+    if Config.FastRun then
+        if hum.WalkSpeed < 32 then hum.WalkSpeed = 32 end
+    elseif Config.InfiniteStamina then
+        if hum.WalkSpeed < 22 then hum.WalkSpeed = 22 end
+    else
+        if originalWalkSpeed and hum.WalkSpeed > originalWalkSpeed + 2 then
+            hum.WalkSpeed = originalWalkSpeed
+        end
+    end
+
+    if Config.NoRagdoll then
+        if hum.PlatformStand then hum.PlatformStand = false end
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+    else
+        hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+        hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, true)
+    end
+
+    if Config.NoFallDamage then
+        if char:FindFirstChild("FallDamage") then
+            char.FallDamage:Destroy()
+        end
+    end
+end
+
+local function RefreshOriginalStats()
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then
+        originalWalkSpeed = hum.WalkSpeed
+        originalHipHeight = hum.HipHeight
+    end
+end
+
+local function InstallCharacterHooks()
+    if StaminaConn then return end
+    StaminaConn = RunService.Heartbeat:Connect(function()
+        if not (Config.InfiniteStamina or Config.FastRun or Config.NoRagdoll or Config.NoFallDamage or Config.SemiGod) then return end
+        pcall(ApplyCharacterState)
+        if Config.SemiGod then
+            local char = LP.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 and hum.Health < hum.MaxHealth then
+                    hum.Health = hum.MaxHealth
+                end
+            end
+        end
+    end)
+    table.insert(Connections, StaminaConn)
+
+    Track(LP.CharacterAdded:Connect(function()
+        task.wait(0.2)
+        RefreshOriginalStats()
+        ApplyCharacterState()
+    end))
+end
+
+-- ============================================================
+-- LIGHTING
 -- ============================================================
 local originalLighting = {
-    Ambient = Lighting.Ambient,
-    OutdoorAmbient = Lighting.OutdoorAmbient,
-    Brightness = Lighting.Brightness,
-    FogEnd = Lighting.FogEnd,
-    FogStart = Lighting.FogStart,
-    FogColor = Lighting.FogColor,
+    Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient,
+    Brightness = Lighting.Brightness, FogEnd = Lighting.FogEnd,
+    FogStart = Lighting.FogStart, FogColor = Lighting.FogColor,
 }
 
 local function ApplyLighting(restore)
@@ -278,11 +387,9 @@ local function ApplyLighting(restore)
         Lighting.Brightness = originalLighting.Brightness
     end
     if Config.NoFog then
-        Lighting.FogEnd = 1e6
-        Lighting.FogStart = 1e6
+        Lighting.FogEnd = 1e6; Lighting.FogStart = 1e6
     else
-        Lighting.FogEnd = originalLighting.FogEnd
-        Lighting.FogStart = originalLighting.FogStart
+        Lighting.FogEnd = originalLighting.FogEnd; Lighting.FogStart = originalLighting.FogStart
     end
 end
 
@@ -314,8 +421,6 @@ end
 local function CleanupDrawings()
     for _, d in pairs(Drawings) do pcall(function() d:Remove() end) end
     Drawings = {}
-    for _, r in pairs(RadarDots) do pcall(function() r:Remove() end) end
-    RadarDots = {}
 end
 
 local function CleanupHighlights()
@@ -326,14 +431,17 @@ end
 local function CreateHighlight(model, color)
     if not model then return end
     local hl = Instance.new("Highlight")
-    hl.Adornee = model
-    hl.FillColor = color
-    hl.FillTransparency = 0.5
-    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
-    hl.OutlineTransparency = 0
-    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    hl.Parent = model
+    hl.Adornee = model; hl.FillColor = color; hl.FillTransparency = 0.5
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255); hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; hl.Parent = model
     table.insert(Highlights, hl)
+end
+
+local function EventColor(eventType)
+    if eventType == "Krampus" then return Color3.fromRGB(180, 20, 20) end
+    if eventType == "PolarBear" then return Color3.fromRGB(180, 230, 255) end
+    if eventType == "Elf" then return Color3.fromRGB(60, 220, 100) end
+    return Color3.fromRGB(255, 255, 255)
 end
 
 local function ProcessESP()
@@ -348,7 +456,7 @@ local function ProcessESP()
 
     local entities = {}
 
-    -- Jogadores
+    -- Players
     if Config.ESP_Players then
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LP then
@@ -363,7 +471,7 @@ local function ProcessESP()
         end
     end
 
-    -- NPCs e Animais (via WORKSPACE_Entities para performance)
+    -- NPCs e Animais (via WORKSPACE_Entities)
     if Config.ESP_NPC or Config.ESP_NPCAI or Config.ESP_Animals then
         if NPCsFolder then
             for _, group in ipairs(NPCsFolder:GetChildren()) do
@@ -372,9 +480,7 @@ local function ProcessESP()
                     candidates = { group }
                 else
                     for _, c in ipairs(group:GetChildren()) do
-                        if c.ClassName == "Model" and c:FindFirstChildOfClass("Humanoid") then
-                            table.insert(candidates, c)
-                        end
+                        if c.ClassName == "Model" and c:FindFirstChildOfClass("Humanoid") then table.insert(candidates, c) end
                     end
                 end
                 for _, char in ipairs(candidates) do
@@ -405,10 +511,35 @@ local function ProcessESP()
         end
     end
 
-    for _, e in ipairs(entities) do
-        if Config.ESP_Chams and e.model then
-            CreateHighlight(e.model, e.color)
+    -- EVENTO NATAL
+    if Config.ESP_Event then
+        for _, inst in ipairs(Workspace:GetDescendants()) do
+            if inst:IsA("Model") and inst ~= LP.Character then
+                local hum = inst:FindFirstChildOfClass("Humanoid")
+                local hrp = inst:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and hum.Health > 0 then
+                    local evType = GetEventType(inst)
+                    if evType then
+                        local allowed = false
+                        if evType == "Elf" and Config.ESP_EventElf then allowed = true end
+                        if evType == "Krampus" and Config.ESP_EventKrampus then allowed = true end
+                        if evType == "PolarBear" and Config.ESP_EventPolarBear then allowed = true end
+                        if allowed then
+                            local dist = (myPos - hrp.Position).Magnitude
+                            table.insert(entities, {
+                                model = inst, hrp = hrp, hum = hum,
+                                name = evType, dist = dist, kind = "Event:" .. evType,
+                                color = EventColor(evType),
+                            })
+                        end
+                    end
+                end
+            end
         end
+    end
+
+    for _, e in ipairs(entities) do
+        if Config.ESP_Chams and e.model then CreateHighlight(e.model, e.color) end
         local head = e.model and e.model:FindFirstChild("Head") or e.hrp
         local headVec, onScreen = cam:WorldToViewportPoint(head.Position)
         if onScreen then
@@ -423,16 +554,23 @@ local function ProcessESP()
                     Color = e.color, Thickness = 1.5, Visible = true
                 }, Drawings)
             end
+            if Config.ESP_BoxFill then
+                CreateDrawing("Square", {
+                    Size = Vector2.new(boxWidth, boxHeight),
+                    Position = Vector2.new(headVec.X - boxWidth / 2, headVec.Y),
+                    Color = e.color, Thickness = 1, Filled = true, Visible = true
+                }, Drawings)
+            end
             if Config.ESP_HeadCircle then
                 CreateDrawing("Circle", {
-                    Position = Vector2.new(headVec.X, headVec.Y),
-                    Radius = 6, Color = e.color, Thickness = 1.5, Visible = true
+                    Position = Vector2.new(headVec.X, headVec.Y), Radius = 6,
+                    Color = e.color, Thickness = 1.5, Visible = true
                 }, Drawings)
             end
             if Config.ESP_HeadPoint then
                 CreateDrawing("Circle", {
-                    Position = Vector2.new(headVec.X, headVec.Y),
-                    Radius = 2, Color = Color3.fromRGB(255, 255, 255), Filled = true, Visible = true
+                    Position = Vector2.new(headVec.X, headVec.Y), Radius = 2,
+                    Color = Color3.fromRGB(255, 255, 255), Filled = true, Visible = true
                 }, Drawings)
             end
             if Config.ESP_Tracers then
@@ -469,31 +607,16 @@ local function ProcessESP()
                     Size = 13, Color = Color3.fromRGB(255, 255, 255), Center = true, Visible = true
                 }, Drawings)
             end
-            if Config.ESP_Bones and e.model then
-                local points = {
-                    e.model:FindFirstChild("Head"),
-                    e.model:FindFirstChild("UpperTorso") or e.model:FindFirstChild("Torso"),
-                    e.model:FindFirstChild("LowerTorso"),
-                    e.model:FindFirstChild("LeftUpperArm") or e.model:FindFirstChild("Left Arm"),
-                    e.model:FindFirstChild("RightUpperArm") or e.model:FindFirstChild("Right Arm"),
-                    e.model:FindFirstChild("LeftUpperLeg") or e.model:FindFirstChild("Left Leg"),
-                    e.model:FindFirstChild("RightUpperLeg") or e.model:FindFirstChild("Right Leg"),
-                }
-                local bones = {}
-                for _, p in ipairs(points) do
-                    if p then
-                        local v, vis = cam:WorldToViewportPoint(p.Position)
-                        if vis then table.insert(bones, Vector2.new(v.X, v.Y)) end
-                    end
-                end
-                for i = 1, #bones - 1 do
-                    CreateDrawing("Line", { From = bones[i], To = bones[i + 1], Color = e.color, Thickness = 1.2, Visible = true }, Drawings)
-                end
+            if Config.ESP_Nametag then
+                CreateDrawing("Text", {
+                    Position = Vector2.new(headVec.X, headVec.Y + boxHeight + 20),
+                    Text = e.name,
+                    Size = 12, Color = e.color, Center = true, Visible = true
+                }, Drawings)
             end
         end
     end
 
-    -- Radar
     if Config.RadarEnabled then
         local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
         CreateDrawing("Circle", {
@@ -510,13 +633,10 @@ local function ProcessESP()
         end
     end
 
-    -- FOV circle do Silent Aim / Aimbot
-    if (Config.SilentAim or (Config.AimbotEnabled and Config.ShowFOV)) then
+    if Config.SilentAim or (Config.AimbotEnabled and Config.ShowFOV) then
         local fov = Config.SilentAim and Config.SilentAimFOV or Config.AimbotFOV
-        local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-        if not (UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled) then
-            center = UIS:GetMouseLocation()
-        end
+        local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
+        local center = isMobile and Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2) or UIS:GetMouseLocation()
         CreateDrawing("Circle", {
             Position = center, Radius = fov, Color = Color3.fromRGB(255, 255, 255),
             Thickness = 1, Filled = false, Visible = true
@@ -525,7 +645,7 @@ local function ProcessESP()
 end
 
 -- ============================================================
--- AIMBOT (camera)
+-- AIMBOT
 -- ============================================================
 local function ProcessAimbot(dt)
     if not Config.AimbotEnabled then return end
@@ -556,10 +676,7 @@ local function ProcessAimbot(dt)
         local onScreen, vp = cam:WorldToViewportPoint(pos)
         if not onScreen then return end
         local d = (Vector2.new(vp.X, vp.Y) - screenCenter).Magnitude
-        if d < bestDist then
-            bestDist = d
-            bestPart = part
-        end
+        if d < bestDist then bestDist = d; bestPart = part end
     end
 
     if Config.AimbotPlayers then
@@ -570,14 +687,15 @@ local function ProcessAimbot(dt)
     if Config.AimbotNPC and NPCsFolder then
         for _, g in ipairs(NPCsFolder:GetChildren()) do
             if g.ClassName == "Model" then checkChar(g) end
-            for _, c in ipairs(g:GetChildren()) do
-                if c.ClassName == "Model" then checkChar(c) end
-            end
+            for _, c in ipairs(g:GetChildren()) do if c.ClassName == "Model" then checkChar(c) end end
         end
     end
     if Config.AimbotAnimals and AnimalsFolder then
-        for _, c in ipairs(AnimalsFolder:GetChildren()) do
-            if c:IsA("Model") then checkChar(c) end
+        for _, c in ipairs(AnimalsFolder:GetChildren()) do if c:IsA("Model") then checkChar(c) end end
+    end
+    if Config.AimbotEvent then
+        for _, inst in ipairs(Workspace:GetDescendants()) do
+            if inst:IsA("Model") and GetEventType(inst) then checkChar(inst) end
         end
     end
 
@@ -591,23 +709,6 @@ local function ProcessAimbot(dt)
 end
 
 -- ============================================================
--- MISC
--- ============================================================
-local function ProcessMisc()
-    local char = LP.Character
-    if char then
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            pcall(function()
-                hum.WalkSpeed = Config.InfiniteStamina and 32 or 16
-                if Config.NoRagdoll then hum.PlatformStand = false end
-            end)
-        end
-    end
-    if Config.Fullbright or Config.NoFog then ApplyLighting(false) end
-end
-
--- ============================================================
 -- LOOP PRINCIPAL
 -- ============================================================
 local renderConn
@@ -615,23 +716,25 @@ local function StartLoops()
     if renderConn then renderConn:Disconnect() end
     renderConn = RunService.RenderStepped:Connect(function(dt)
         pcall(function()
-            local anyESP = Config.ESP_Players or Config.ESP_NPC or Config.ESP_NPCAI or Config.ESP_Animals
-                or Config.ESP_Chams or Config.ESP_Box or Config.ESP_Tracers or Config.ESP_HealthBar
-                or Config.ESP_Bones or Config.RadarEnabled or Config.ShowFOV or Config.ESP_HeadCircle
-                or Config.ESP_HeadPoint or Config.ESP_Distance or Config.SilentAim
+            local anyESP = Config.ESP_Players or Config.ESP_NPC or Config.ESP_NPCAI
+                or Config.ESP_Animals or Config.ESP_Event or Config.ESP_Chams
+                or Config.ESP_Box or Config.ESP_Tracers or Config.ESP_HealthBar
+                or Config.ESP_Bones or Config.RadarEnabled or Config.ShowFOV
+                or Config.ESP_HeadCircle or Config.ESP_HeadPoint or Config.ESP_Distance
+                or Config.ESP_Nametag or Config.SilentAim
             if anyESP then ProcessESP() end
             ProcessAimbot(dt)
-            ProcessMisc()
         end)
     end)
     table.insert(Connections, renderConn)
 end
 
 -- ============================================================
--- UI DO JOGO
+-- UI — REORGANIZADA (2 colunas, categorias limpas)
 -- ============================================================
 local function BuildTwwUI()
     if TwwUI.gui and TwwUI.gui.Parent then TwwUI.gui:Destroy() end
+
     local gui = Instance.new("ScreenGui")
     gui.Name = "ChinonTWW_UI"
     gui.ResetOnSpawn = false
@@ -642,10 +745,13 @@ local function BuildTwwUI()
     TwwUI.gui = gui
 
     local Main = Instance.new("Frame")
-    Main.Size = UDim2.new(0, 720, 0, 540)
-    Main.Position = UDim2.new(0.5, -360, 0.5, -270)
+    Main.Size = UDim2.new(0, 760, 0, 560)
+    Main.Position = UDim2.new(0.5, -380, 0.5, -280)
     Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
-    Main.BorderSizePixel = 0; Main.Active = true; Main.ClipsDescendants = true; Main.Parent = gui
+    Main.BorderSizePixel = 0
+    Main.Active = true
+    Main.ClipsDescendants = true
+    Main.Parent = gui
     Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
     local stroke = Instance.new("UIStroke"); stroke.Color = Color3.fromRGB(40, 40, 48); stroke.Thickness = 1; stroke.Parent = Main
 
@@ -660,9 +766,13 @@ local function BuildTwwUI()
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragTarget = nil end
     end))
 
+    -- TopBar
     local TopBar = Instance.new("Frame")
-    TopBar.Size = UDim2.new(1, 0, 0, 52); TopBar.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
-    TopBar.BorderSizePixel = 0; TopBar.Active = true; TopBar.Parent = Main
+    TopBar.Size = UDim2.new(1, 0, 0, 56)
+    TopBar.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    TopBar.BorderSizePixel = 0
+    TopBar.Active = true
+    TopBar.Parent = Main
     Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 12)
     TopBar.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
@@ -671,41 +781,43 @@ local function BuildTwwUI()
     end)
 
     local Title = Instance.new("TextLabel")
-    Title.Size = UDim2.new(0, 400, 0, 24); Title.Position = UDim2.new(0, 16, 0, 8)
-    Title.BackgroundTransparency = 1; Title.Text = "THE WILD WEST · CONFIG"
-    Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamBlack; Title.TextSize = 16
+    Title.Size = UDim2.new(0, 400, 0, 24); Title.Position = UDim2.new(0, 18, 0, 10)
+    Title.BackgroundTransparency = 1; Title.Text = "THE WILD WEST · CONTROL"
+    Title.TextColor3 = Color3.fromRGB(240, 240, 245); Title.Font = Enum.Font.GothamBlack; Title.TextSize = 17
     Title.TextXAlignment = Enum.TextXAlignment.Left; Title.Parent = TopBar
 
     local Sub = Instance.new("TextLabel")
-    Sub.Size = UDim2.new(0, 400, 0, 14); Sub.Position = UDim2.new(0, 16, 0, 32)
-    Sub.BackgroundTransparency = 1; Sub.Text = "CHINON HUB · TWW"
+    Sub.Size = UDim2.new(0, 400, 0, 14); Sub.Position = UDim2.new(0, 18, 0, 34)
+    Sub.BackgroundTransparency = 1; Sub.Text = "CHINON HUB · v15"
     Sub.TextColor3 = Color3.fromRGB(230, 45, 55); Sub.Font = Enum.Font.GothamBold; Sub.TextSize = 9
     Sub.TextXAlignment = Enum.TextXAlignment.Left; Sub.Parent = TopBar
 
     local CloseBtn = Instance.new("TextButton")
-    CloseBtn.Size = UDim2.new(0, 28, 0, 28); CloseBtn.Position = UDim2.new(1, -40, 0, 12)
+    CloseBtn.Size = UDim2.new(0, 30, 0, 30); CloseBtn.Position = UDim2.new(1, -42, 0, 13)
     CloseBtn.BackgroundColor3 = Color3.fromRGB(190, 40, 45); CloseBtn.Text = "×"
-    CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255); CloseBtn.Font = Enum.Font.GothamBlack; CloseBtn.TextSize = 16
+    CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255); CloseBtn.Font = Enum.Font.GothamBlack; CloseBtn.TextSize = 17
     CloseBtn.AutoButtonColor = false; CloseBtn.Parent = TopBar
-    Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+    Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 7)
 
     local KillBtn = Instance.new("TextButton")
-    KillBtn.Size = UDim2.new(0, 28, 0, 28); KillBtn.Position = UDim2.new(1, -72, 0, 12)
+    KillBtn.Size = UDim2.new(0, 30, 0, 30); KillBtn.Position = UDim2.new(1, -76, 0, 13)
     KillBtn.BackgroundColor3 = Color3.fromRGB(60, 30, 32); KillBtn.Text = "K"
-    KillBtn.TextColor3 = Color3.fromRGB(240, 240, 245); KillBtn.Font = Enum.Font.GothamBlack; KillBtn.TextSize = 14
+    KillBtn.TextColor3 = Color3.fromRGB(240, 240, 245); KillBtn.Font = Enum.Font.GothamBlack; KillBtn.TextSize = 15
     KillBtn.AutoButtonColor = false; KillBtn.Parent = TopBar
-    Instance.new("UICorner", KillBtn).CornerRadius = UDim.new(0, 6)
+    Instance.new("UICorner", KillBtn).CornerRadius = UDim.new(0, 7)
 
+    -- Sidebar
     local Sidebar = Instance.new("Frame")
-    Sidebar.Size = UDim2.new(0, 120, 1, -52); Sidebar.Position = UDim2.new(0, 0, 0, 52)
+    Sidebar.Size = UDim2.new(0, 136, 1, -56); Sidebar.Position = UDim2.new(0, 0, 0, 56)
     Sidebar.BackgroundColor3 = Color3.fromRGB(14, 14, 17); Sidebar.BorderSizePixel = 0; Sidebar.Parent = Main
 
     local tabs = {
-        { key = "ESP", label = "ESP" },
-        { key = "AIMBOT", label = "Aimbot" },
-        { key = "SILENT", label = "Silent" },
+        { key = "VISUAL", label = "ESP Visual" },
+        { key = "TARGETS", label = "Entidades" },
+        { key = "AIM", label = "Aimbot" },
+        { key = "SILENT", label = "Silent Aim" },
+        { key = "CHAR", label = "Character" },
         { key = "MISC", label = "Misc" },
-        { key = "RADAR", label = "Radar" },
     }
     local tabButtons, pages = {}, {}
 
@@ -720,16 +832,16 @@ local function BuildTwwUI()
 
     for i, tab in ipairs(tabs) do
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(1, -12, 0, 32); btn.Position = UDim2.new(0, 6, 0, 8 + (i - 1) * 38)
-        btn.BackgroundColor3 = Color3.fromRGB(20, 20, 24); btn.Text = tab.label
+        btn.Size = UDim2.new(1, -14, 0, 34); btn.Position = UDim2.new(0, 7, 0, 10 + (i - 1) * 40)
+        btn.BackgroundColor3 = Color3.fromRGB(20, 20, 24); btn.Text = "  " .. tab.label
         btn.TextColor3 = Color3.fromRGB(200, 200, 210); btn.Font = Enum.Font.GothamBold; btn.TextSize = 11
-        btn.AutoButtonColor = false; btn.Parent = Sidebar
+        btn.TextXAlignment = Enum.TextXAlignment.Left; btn.AutoButtonColor = false; btn.Parent = Sidebar
         Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
         btn.MouseButton1Click:Connect(function() SelectTab(tab.key) end)
         tabButtons[tab.key] = btn
 
         local page = Instance.new("ScrollingFrame")
-        page.Size = UDim2.new(1, -136, 1, -64); page.Position = UDim2.new(0, 124, 0, 56)
+        page.Size = UDim2.new(1, -152, 1, -68); page.Position = UDim2.new(0, 142, 0, 60)
         page.BackgroundTransparency = 1; page.BorderSizePixel = 0; page.Visible = false
         page.ScrollBarThickness = 3; page.ScrollBarImageColor3 = Color3.fromRGB(230, 45, 55)
         page.CanvasSize = UDim2.new(0, 0, 0, 0); page.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -737,31 +849,41 @@ local function BuildTwwUI()
         pages[tab.key] = page
     end
 
-    local function MakeCard(parent, title, y)
+    -- Helpers de layout
+    local function MakeSection(parent, title, order)
         local c = Instance.new("Frame")
-        c.Size = UDim2.new(1, -16, 0, 40); c.Position = UDim2.new(0, 8, 0, y)
-        c.BackgroundColor3 = Color3.fromRGB(19, 19, 24); c.BorderSizePixel = 0; c.Parent = parent
-        c.AutomaticSize = Enum.AutomaticSize.Y
+        c.Size = UDim2.new(1, -16, 0, 40); c.Position = UDim2.new(0, 8, 0, 0)
+        c.BackgroundColor3 = Color3.fromRGB(19, 19, 24); c.BorderSizePixel = 0
+        c.AutomaticSize = Enum.AutomaticSize.Y; c.LayoutOrder = order or 0; c.Parent = parent
         Instance.new("UICorner", c).CornerRadius = UDim.new(0, 8)
         local s = Instance.new("UIStroke"); s.Color = Color3.fromRGB(40, 40, 48); s.Thickness = 1; s.Parent = c
+        local head = Instance.new("Frame")
+        head.Size = UDim2.new(1, 0, 0, 28); head.Position = UDim2.new(0, 0, 0, 0)
+        head.BackgroundColor3 = Color3.fromRGB(23, 23, 29); head.BorderSizePixel = 0; head.Parent = c
+        Instance.new("UICorner", head).CornerRadius = UDim.new(0, 8)
+        local dot = Instance.new("Frame")
+        dot.Size = UDim2.new(0, 6, 0, 6); dot.Position = UDim2.new(0, 12, 0, 11)
+        dot.BackgroundColor3 = Color3.fromRGB(230, 45, 55); dot.BorderSizePixel = 0; dot.Parent = head
+        Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
         local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(1, -20, 0, 22); t.Position = UDim2.new(0, 12, 0, 6)
+        t.Size = UDim2.new(1, -28, 1, 0); t.Position = UDim2.new(0, 24, 0, 0)
         t.BackgroundTransparency = 1; t.Text = string.upper(title)
         t.TextColor3 = Color3.fromRGB(160, 160, 174); t.Font = Enum.Font.GothamBold; t.TextSize = 10
-        t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = c
+        t.TextXAlignment = Enum.TextXAlignment.Left; t.Parent = head
         local list = Instance.new("Frame")
-        list.Size = UDim2.new(1, 0, 0, 0); list.Position = UDim2.new(0, 0, 0, 30)
+        list.Size = UDim2.new(1, 0, 0, 0); list.Position = UDim2.new(0, 0, 0, 28)
         list.BackgroundTransparency = 1; list.AutomaticSize = Enum.AutomaticSize.Y; list.Parent = c
         local layout = Instance.new("UIListLayout")
         layout.SortOrder = Enum.SortOrder.LayoutOrder; layout.Padding = UDim.new(0, 4); layout.Parent = list
         return c, list
     end
 
-    local function AddRowSwitch(list, label, getter, setter)
+    local function AddSwitch(list, label, getter, setter, order)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -16, 0, 32); row.BackgroundTransparency = 1; row.Parent = list
+        row.Size = UDim2.new(1, -16, 0, 30); row.Position = UDim2.new(0, 8, 0, 0)
+        row.BackgroundTransparency = 1; row.LayoutOrder = order or 0; row.Parent = list
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -70, 1, 0); lbl.Position = UDim2.new(0, 8, 0, 0)
+        lbl.Size = UDim2.new(1, -70, 1, 0); lbl.Position = UDim2.new(0, 4, 0, 0)
         lbl.BackgroundTransparency = 1; lbl.Text = label
         lbl.TextColor3 = Color3.fromRGB(230, 230, 236); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 12
         lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
@@ -784,21 +906,22 @@ local function BuildTwwUI()
         btn.MouseButton1Click:Connect(function() setter(not getter()); refresh() end)
     end
 
-    local function AddRowSlider(list, label, min, max, getter, setter)
+    local function AddSlider(list, label, min, max, getter, setter, order)
         local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -16, 0, 46); row.BackgroundTransparency = 1; row.Parent = list
+        row.Size = UDim2.new(1, -16, 0, 44); row.BackgroundTransparency = 1
+        row.LayoutOrder = order or 0; row.Parent = list
         local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -80, 0, 18); lbl.Position = UDim2.new(0, 8, 0, 2)
+        lbl.Size = UDim2.new(1, -80, 0, 18); lbl.Position = UDim2.new(0, 4, 0, 2)
         lbl.BackgroundTransparency = 1; lbl.Text = label
         lbl.TextColor3 = Color3.fromRGB(230, 230, 236); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 12
         lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
         local valLbl = Instance.new("TextLabel")
-        valLbl.Size = UDim2.new(0, 70, 0, 18); valLbl.Position = UDim2.new(1, -78, 0, 2)
+        valLbl.Size = UDim2.new(0, 70, 0, 18); valLbl.Position = UDim2.new(1, -76, 0, 2)
         valLbl.BackgroundTransparency = 1; valLbl.Text = tostring(math.floor(getter()))
         valLbl.TextColor3 = Color3.fromRGB(230, 45, 55); valLbl.Font = Enum.Font.GothamBold; valLbl.TextSize = 12
         valLbl.TextXAlignment = Enum.TextXAlignment.Right; valLbl.Parent = row
         local bar = Instance.new("Frame")
-        bar.Size = UDim2.new(1, -16, 0, 6); bar.Position = UDim2.new(0, 8, 0, 26)
+        bar.Size = UDim2.new(1, -12, 0, 6); bar.Position = UDim2.new(0, 4, 0, 26)
         bar.BackgroundColor3 = Color3.fromRGB(38, 38, 46); bar.BorderSizePixel = 0; bar.Parent = row
         Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
         local fill = Instance.new("Frame")
@@ -807,8 +930,7 @@ local function BuildTwwUI()
         Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
         local function refresh()
             local v = math.clamp(getter(), min, max)
-            local ratio = (v - min) / (max - min)
-            fill.Size = UDim2.new(ratio, 0, 1, 0)
+            fill.Size = UDim2.new((v - min) / (max - min), 0, 1, 0)
             valLbl.Text = tostring(math.floor(v))
         end
         refresh()
@@ -817,9 +939,7 @@ local function BuildTwwUI()
         click.BackgroundTransparency = 1; click.Text = ""; click.Parent = row
         local dragging = false
         local function updateFromInput(pos)
-            local absX = bar.AbsolutePosition.X
-            local absW = bar.AbsoluteSize.X
-            local ratio = math.clamp((pos.X - absX) / absW, 0, 1)
+            local ratio = math.clamp((pos.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
             setter(min + ratio * (max - min)); refresh()
         end
         click.InputBegan:Connect(function(i)
@@ -836,91 +956,117 @@ local function BuildTwwUI()
     end
 
     local C = Config
-    -- ESP
-    local espPage = pages["ESP"]
-    local c1, l1 = MakeCard(espPage, "Entidades", 8); c1.LayoutOrder = 1
-    AddRowSwitch(l1, "ESP Players", function() return C.ESP_Players end, function(v) C.ESP_Players = v end)
-    AddRowSwitch(l1, "ESP NPC", function() return C.ESP_NPC end, function(v) C.ESP_NPC = v end)
-    AddRowSwitch(l1, "ESP NPC IA (hostil)", function() return C.ESP_NPCAI end, function(v) C.ESP_NPCAI = v end)
-    AddRowSwitch(l1, "ESP Animals", function() return C.ESP_Animals end, function(v) C.ESP_Animals = v end)
-    AddRowSwitch(l1, "  Legendary", function() return C.ESP_Legendary end, function(v) C.ESP_Legendary = v end)
-    AddRowSwitch(l1, "  Thunder", function() return C.ESP_Thunder end, function(v) C.ESP_Thunder = v end)
-    AddRowSwitch(l1, "  Horse", function() return C.ESP_Horse end, function(v) C.ESP_Horse = v end)
-    AddRowSwitch(l1, "  Normal Animal", function() return C.ESP_NormalAnimal end, function(v) C.ESP_NormalAnimal = v end)
 
-    local c2, l2 = MakeCard(espPage, "Itens", 0); c2.LayoutOrder = 2
-    AddRowSwitch(l2, "ESP Ores", function() return C.ESP_Ores end, function(v) C.ESP_Ores = v end)
-    AddRowSwitch(l2, "ESP Loot", function() return C.ESP_Loot end, function(v) C.ESP_Loot = v end)
-    AddRowSwitch(l2, "ESP Money", function() return C.ESP_Money end, function(v) C.ESP_Money = v end)
-    AddRowSwitch(l2, "ESP Bounty", function() return C.ESP_Bounty end, function(v) C.ESP_Bounty = v end)
-    AddRowSwitch(l2, "ESP Props", function() return C.ESP_Props end, function(v) C.ESP_Props = v end)
+    -- ===== PAGINA 1: ESP VISUAL =====
+    local visual = pages["VISUAL"]
+    local vs, vl = MakeSection(visual, "Elementos de ESP", 1)
+    AddSwitch(vl, "Chams (Highlight)", function() return C.ESP_Chams end, function(v) C.ESP_Chams = v end, 1)
+    AddSwitch(vl, "Box", function() return C.ESP_Box end, function(v) C.ESP_Box = v end, 2)
+    AddSwitch(vl, "Box Fill", function() return C.ESP_BoxFill end, function(v) C.ESP_BoxFill = v end, 3)
+    AddSwitch(vl, "Head Circle", function() return C.ESP_HeadCircle end, function(v) C.ESP_HeadCircle = v end, 4)
+    AddSwitch(vl, "Head Point", function() return C.ESP_HeadPoint end, function(v) C.ESP_HeadPoint = v end, 5)
+    AddSwitch(vl, "Bones", function() return C.ESP_Bones end, function(v) C.ESP_Bones = v end, 6)
+    AddSwitch(vl, "Tracers", function() return C.ESP_Tracers end, function(v) C.ESP_Tracers = v end, 7)
+    AddSwitch(vl, "Health Bar", function() return C.ESP_HealthBar end, function(v) C.ESP_HealthBar = v end, 8)
+    AddSwitch(vl, "Health Text", function() return C.ESP_Health end, function(v) C.ESP_Health = v end, 9)
+    AddSwitch(vl, "Distance", function() return C.ESP_Distance end, function(v) C.ESP_Distance = v end, 10)
+    AddSwitch(vl, "Nametag", function() return C.ESP_Nametag end, function(v) C.ESP_Nametag = v end, 11)
 
-    local c3, l3 = MakeCard(espPage, "Visual", 0); c3.LayoutOrder = 3
-    AddRowSwitch(l3, "Chams", function() return C.ESP_Chams end, function(v) C.ESP_Chams = v end)
-    AddRowSwitch(l3, "Box", function() return C.ESP_Box end, function(v) C.ESP_Box = v end)
-    AddRowSwitch(l3, "Box Fill", function() return C.ESP_BoxFill end, function(v) C.ESP_BoxFill = v end)
-    AddRowSwitch(l3, "Head Circle", function() return C.ESP_HeadCircle end, function(v) C.ESP_HeadCircle = v end)
-    AddRowSwitch(l3, "Head Point", function() return C.ESP_HeadPoint end, function(v) C.ESP_HeadPoint = v end)
-    AddRowSwitch(l3, "Bones", function() return C.ESP_Bones end, function(v) C.ESP_Bones = v end)
-    AddRowSwitch(l3, "Tracers", function() return C.ESP_Tracers end, function(v) C.ESP_Tracers = v end)
-    AddRowSwitch(l3, "Health Bar", function() return C.ESP_HealthBar end, function(v) C.ESP_HealthBar = v end)
-    AddRowSwitch(l3, "Health Text", function() return C.ESP_Health end, function(v) C.ESP_Health = v end)
-    AddRowSwitch(l3, "Distance", function() return C.ESP_Distance end, function(v) C.ESP_Distance = v end)
+    local vs2, vl2 = MakeSection(visual, "Radar", 2)
+    AddSwitch(vl2, "Radar Enabled", function() return C.RadarEnabled end, function(v) C.RadarEnabled = v end, 1)
+    AddSlider(vl2, "Radar Size", 100, 300, function() return C.RadarSize end, function(v) C.RadarSize = v end, 2)
+    AddSlider(vl2, "Radar Range", 100, 800, function() return C.RadarRange end, function(v) C.RadarRange = v end, 3)
 
-    local c4, l4 = MakeCard(espPage, "Limites de Distancia", 0); c4.LayoutOrder = 4
-    AddRowSlider(l4, "Max Player Dist", 100, 2000, function() return C.MaxPlayerDist end, function(v) C.MaxPlayerDist = v end)
-    AddRowSlider(l4, "Max NPC Dist", 100, 2000, function() return C.MaxNPCDist end, function(v) C.MaxNPCDist = v end)
-    AddRowSlider(l4, "Max Animal Dist", 100, 3000, function() return C.MaxAnimalDist end, function(v) C.MaxAnimalDist = v end)
-    AddRowSlider(l4, "Max Ore Dist", 100, 2000, function() return C.MaxOreDist end, function(v) C.MaxOreDist = v end)
-    AddRowSlider(l4, "Max Loot Dist", 100, 2000, function() return C.MaxLootDist end, function(v) C.MaxLootDist = v end)
+    -- ===== PAGINA 2: ENTIDADES =====
+    local targets = pages["TARGETS"]
+    local ts, tl = MakeSection(targets, "Entidades", 1)
+    AddSwitch(tl, "ESP Players", function() return C.ESP_Players end, function(v) C.ESP_Players = v end, 1)
+    AddSwitch(tl, "ESP NPC", function() return C.ESP_NPC end, function(v) C.ESP_NPC = v end, 2)
+    AddSwitch(tl, "ESP NPC IA (hostil)", function() return C.ESP_NPCAI end, function(v) C.ESP_NPCAI = v end, 3)
+    AddSwitch(tl, "ESP Animals", function() return C.ESP_Animals end, function(v) C.ESP_Animals = v end, 4)
 
-    -- Aimbot
-    local aimPage = pages["AIMBOT"]
-    local a1, al1 = MakeCard(aimPage, "Aimbot Geral", 8); a1.LayoutOrder = 1
-    AddRowSwitch(al1, "Aimbot Enabled", function() return C.AimbotEnabled end, function(v) C.AimbotEnabled = v end)
-    AddRowSlider(al1, "Smooth", 0, 10, function() return C.AimbotSmooth end, function(v) C.AimbotSmooth = v end)
-    AddRowSlider(al1, "FOV", 50, 800, function() return C.AimbotFOV end, function(v) C.AimbotFOV = v end)
-    AddRowSlider(al1, "Max Dist", 50, 1500, function() return C.AimbotMaxDist end, function(v) C.AimbotMaxDist = v end)
-    AddRowSwitch(al1, "Show FOV Circle", function() return C.ShowFOV end, function(v) C.ShowFOV = v end)
-    AddRowSwitch(al1, "Ignore Dead", function() return C.AimbotIgnoreDead end, function(v) C.AimbotIgnoreDead = v end)
-    AddRowSwitch(al1, "Target Players", function() return C.AimbotPlayers end, function(v) C.AimbotPlayers = v end)
-    AddRowSwitch(al1, "Target NPC", function() return C.AimbotNPC end, function(v) C.AimbotNPC = v end)
-    AddRowSwitch(al1, "Target Animals", function() return C.AimbotAnimals end, function(v) C.AimbotAnimals = v end)
+    local ts2, tl2 = MakeSection(targets, "Evento · Natal", 2)
+    AddSwitch(tl2, "ESP Evento", function() return C.ESP_Event end, function(v) C.ESP_Event = v end, 1)
+    AddSwitch(tl2, "  Elfos", function() return C.ESP_EventElf end, function(v) C.ESP_EventElf = v end, 2)
+    AddSwitch(tl2, "  Krampus", function() return C.ESP_EventKrampus end, function(v) C.ESP_EventKrampus = v end, 3)
+    AddSwitch(tl2, "  Urso Polar", function() return C.ESP_EventPolarBear end, function(v) C.ESP_EventPolarBear = v end, 4)
 
-    -- Silent Aim
-    local silPage = pages["SILENT"]
-    local s1, sl1 = MakeCard(silPage, "Silent Aim", 8); s1.LayoutOrder = 1
-    AddRowSwitch(sl1, "Silent Aim Enabled", function() return C.SilentAim end, function(v)
+    local ts3, tl3 = MakeSection(targets, "Itens", 3)
+    AddSwitch(tl3, "ESP Ores", function() return C.ESP_Ores end, function(v) C.ESP_Ores = v end, 1)
+    AddSwitch(tl3, "ESP Loot", function() return C.ESP_Loot end, function(v) C.ESP_Loot = v end, 2)
+    AddSwitch(tl3, "ESP Money", function() return C.ESP_Money end, function(v) C.ESP_Money = v end, 3)
+    AddSwitch(tl3, "ESP Bounty", function() return C.ESP_Bounty end, function(v) C.ESP_Bounty = v end, 4)
+    AddSwitch(tl3, "ESP Props", function() return C.ESP_Props end, function(v) C.ESP_Props = v end, 5)
+
+    local ts4, tl4 = MakeSection(targets, "Limites de Distancia", 4)
+    AddSlider(tl4, "Max Player Dist", 100, 2000, function() return C.MaxPlayerDist end, function(v) C.MaxPlayerDist = v end, 1)
+    AddSlider(tl4, "Max NPC Dist", 100, 2000, function() return C.MaxNPCDist end, function(v) C.MaxNPCDist = v end, 2)
+    AddSlider(tl4, "Max Animal Dist", 100, 3000, function() return C.MaxAnimalDist end, function(v) C.MaxAnimalDist = v end, 3)
+    AddSlider(tl4, "Max Ore Dist", 100, 2000, function() return C.MaxOreDist end, function(v) C.MaxOreDist = v end, 4)
+    AddSlider(tl4, "Max Loot Dist", 100, 2000, function() return C.MaxLootDist end, function(v) C.MaxLootDist = v end, 5)
+
+    -- ===== PAGINA 3: AIMBOT =====
+    local aim = pages["AIM"]
+    local as, al = MakeSection(aim, "Aimbot Geral", 1)
+    AddSwitch(al, "Aimbot Enabled", function() return C.AimbotEnabled end, function(v) C.AimbotEnabled = v end, 1)
+    AddSlider(al, "Smooth", 0, 10, function() return C.AimbotSmooth end, function(v) C.AimbotSmooth = v end, 2)
+    AddSlider(al, "FOV", 50, 800, function() return C.AimbotFOV end, function(v) C.AimbotFOV = v end, 3)
+    AddSlider(al, "Max Dist", 50, 1500, function() return C.AimbotMaxDist end, function(v) C.AimbotMaxDist = v end, 4)
+    AddSwitch(al, "Show FOV Circle", function() return C.ShowFOV end, function(v) C.ShowFOV = v end, 5)
+    AddSwitch(al, "Ignore Dead", function() return C.AimbotIgnoreDead end, function(v) C.AimbotIgnoreDead = v end, 6)
+
+    local as2, al2 = MakeSection(aim, "Alvos", 2)
+    AddSwitch(al2, "Target Players", function() return C.AimbotPlayers end, function(v) C.AimbotPlayers = v end, 1)
+    AddSwitch(al2, "Target NPC", function() return C.AimbotNPC end, function(v) C.AimbotNPC = v end, 2)
+    AddSwitch(al2, "Target Animals", function() return C.AimbotAnimals end, function(v) C.AimbotAnimals = v end, 3)
+    AddSwitch(al2, "Target Evento Natal", function() return C.AimbotEvent end, function(v) C.AimbotEvent = v end, 4)
+
+    -- ===== PAGINA 4: SILENT AIM =====
+    local silent = pages["SILENT"]
+    local ss, sl = MakeSection(silent, "Silent Aim", 1)
+    AddSwitch(sl, "Silent Aim Enabled", function() return C.SilentAim end, function(v)
         C.SilentAim = v
         if v then InstallSilentAimHook() else RemoveSilentAimHook() end
-    end)
-    AddRowSlider(sl1, "FOV Size", 50, 800, function() return C.SilentAimFOV end, function(v) C.SilentAimFOV = v end)
-    AddRowSwitch(sl1, "Wallcheck", function() return C.SilentAimWallcheck end, function(v) C.SilentAimWallcheck = v end)
+    end, 1)
+    AddSlider(sl, "FOV Size", 50, 800, function() return C.SilentAimFOV end, function(v) C.SilentAimFOV = v end, 2)
+    AddSwitch(sl, "Wallcheck", function() return C.SilentAimWallcheck end, function(v) C.SilentAimWallcheck = v end, 3)
 
-    local s2, sl2 = MakeCard(silPage, "Alvos", 0); s2.LayoutOrder = 2
-    AddRowSwitch(sl2, "Target Players", function() return C.SilentAimPlayers end, function(v) C.SilentAimPlayers = v end)
-    AddRowSwitch(sl2, "Target NPC", function() return C.SilentAimNPC end, function(v) C.SilentAimNPC = v end)
-    AddRowSwitch(sl2, "Target Animals", function() return C.SilentAimAnimals end, function(v) C.SilentAimAnimals = v end)
+    local ss2, sl2 = MakeSection(silent, "Alvos", 2)
+    AddSwitch(sl2, "Target Players", function() return C.SilentAimPlayers end, function(v) C.SilentAimPlayers = v end, 1)
+    AddSwitch(sl2, "Target NPC", function() return C.SilentAimNPC end, function(v) C.SilentAimNPC = v end, 2)
+    AddSwitch(sl2, "Target Animals", function() return C.SilentAimAnimals end, function(v) C.SilentAimAnimals = v end, 3)
+    AddSwitch(sl2, "Target Evento Natal", function() return C.SilentAimEvent end, function(v) C.SilentAimEvent = v end, 4)
 
-    -- Misc
-    local miscPage = pages["MISC"]
-    local m1, ml1 = MakeCard(miscPage, "Ambiente", 8); m1.LayoutOrder = 1
-    AddRowSwitch(ml1, "Fullbright", function() return C.Fullbright end, function(v) C.Fullbright = v; ApplyLighting(false) end)
-    AddRowSwitch(ml1, "No Fog", function() return C.NoFog end, function(v) C.NoFog = v; ApplyLighting(false) end)
-    AddRowSwitch(ml1, "No Ragdoll", function() return C.NoRagdoll end, function(v) C.NoRagdoll = v end)
+    -- ===== PAGINA 5: CHARACTER =====
+    local charPage = pages["CHAR"]
+    local ch1, cl1 = MakeSection(charPage, "Movimento & Stamina", 1)
+    AddSwitch(cl1, "Infinite Stamina", function() return C.InfiniteStamina end, function(v) C.InfiniteStamina = v; ApplyCharacterState() end, 1)
+    AddSwitch(cl1, "Fast Run (32)", function() return C.FastRun end, function(v) C.FastRun = v; ApplyCharacterState() end, 2)
+    AddSwitch(cl1, "No Ragdoll", function() return C.NoRagdoll end, function(v) C.NoRagdoll = v; ApplyCharacterState() end, 3)
 
-    local m2, ml2 = MakeCard(miscPage, "Personagem", 0); m2.LayoutOrder = 2
-    AddRowSwitch(ml2, "Infinite Stamina", function() return C.InfiniteStamina end, function(v) C.InfiniteStamina = v end)
-    AddRowSwitch(ml2, "No Fall Damage", function() return C.NoFallDamage end, function(v) C.NoFallDamage = v end)
+    local ch2, cl2 = MakeSection(charPage, "Sobrevivencia", 2)
+    AddSwitch(cl2, "No Fall Damage", function() return C.NoFallDamage end, function(v) C.NoFallDamage = v; ApplyCharacterState() end, 1)
+    AddSwitch(cl2, "Anti-Fling", function() return C.AntiFling end, function(v) C.AntiFling = v end, 2)
+    AddSwitch(cl2, "Semi-God (regen)", function() return C.SemiGod end, function(v) C.SemiGod = v end, 3)
 
-    -- Radar
-    local radarPage = pages["RADAR"]
-    local r1, rl1 = MakeCard(radarPage, "Radar", 8); r1.LayoutOrder = 1
-    AddRowSwitch(rl1, "Radar Enabled", function() return C.RadarEnabled end, function(v) C.RadarEnabled = v end)
-    AddRowSlider(rl1, "Radar Size", 100, 300, function() return C.RadarSize end, function(v) C.RadarSize = v end)
-    AddRowSlider(rl1, "Radar Range", 100, 800, function() return C.RadarRange end, function(v) C.RadarRange = v end)
+    -- ===== PAGINA 6: MISC =====
+    local misc = pages["MISC"]
+    local ms, ml = MakeSection(misc, "Ambiente", 1)
+    AddSwitch(ml, "Fullbright", function() return C.Fullbright end, function(v) C.Fullbright = v; ApplyLighting(false) end, 1)
+    AddSwitch(ml, "No Fog", function() return C.NoFog end, function(v) C.NoFog = v; ApplyLighting(false) end, 2)
 
-    SelectTab("ESP")
+    local ms2, ml2 = MakeSection(misc, "Armas", 2)
+    AddSwitch(ml2, "Infinite Ammo", function() return C.InfiniteAmmo end, function(v) C.InfiniteAmmo = v end, 1)
+    AddSwitch(ml2, "Instant Reload", function() return C.InstantReload end, function(v) C.InstantReload = v end, 2)
+    AddSwitch(ml2, "No Recoil", function() return C.NoRecoil end, function(v) C.NoRecoil = v end, 3)
+    AddSwitch(ml2, "No Spread", function() return C.NoSpread end, function(v) C.NoSpread = v end, 4)
+    AddSwitch(ml2, "No Fire Rate Delay", function() return C.NoFireRateDelay end, function(v) C.NoFireRateDelay = v end, 5)
+
+    local ms3, ml3 = MakeSection(misc, "Auto Mine", 3)
+    AddSwitch(ml3, "Auto Mine", function() return C.AutoMine end, function(v) C.AutoMine = v end, 1)
+    AddSlider(ml3, "Radius", 100, 2000, function() return C.AutoMineRadius end, function(v) C.AutoMineRadius = v end, 2)
+
+    SelectTab("VISUAL")
 
     CloseBtn.MouseButton1Click:Connect(function()
         gui.Enabled = false
@@ -930,35 +1076,23 @@ local function BuildTwwUI()
         if ENV._ChinonKill and ENV._ChinonKill[PLACE_ID] then pcall(ENV._ChinonKill[PLACE_ID]) end
     end)
 
-    TwwUI.gui = gui
-    TwwUI.main = Main
-    TwwUI.tabs = tabButtons
-    TwwUI.pages = pages
-    TwwUI.selectTab = SelectTab
+    TwwUI.gui = gui; TwwUI.main = Main; TwwUI.tabs = tabButtons; TwwUI.pages = pages; TwwUI.selectTab = SelectTab
 end
 
 -- ============================================================
--- HOOKS PARA O CHINON HUB
+-- HOOKS PARA O HUB
 -- ============================================================
 ENV._ChinonTWW_ShowUI = function(v)
     if not TwwUI.gui or not TwwUI.gui.Parent then BuildTwwUI() end
     if TwwUI.gui then TwwUI.gui.Enabled = v and true or false end
 end
-ENV._ChinonTWW_HideUI = function()
-    if TwwUI.gui then TwwUI.gui.Enabled = false end
-end
-ENV._ChinonTWW_SetVisible = function(v)
-    if v then ENV._ChinonTWW_ShowUI(true) else ENV._ChinonTWW_HideUI() end
-end
-ENV._ChinonTWW_UI = function()
-    return TwwUI.gui
-end
+ENV._ChinonTWW_HideUI = function() if TwwUI.gui then TwwUI.gui.Enabled = false end end
+ENV._ChinonTWW_SetVisible = function(v) if v then ENV._ChinonTWW_ShowUI(true) else ENV._ChinonTWW_HideUI() end end
+ENV._ChinonTWW_UI = function() return TwwUI.gui end
 
 ENV._ChinonKill = ENV._ChinonKill or {}
 ENV._ChinonKill[PLACE_ID] = function()
-    for k, v in pairs(Config) do
-        if type(v) == "boolean" then Config[k] = false end
-    end
+    for k, v in pairs(Config) do if type(v) == "boolean" then Config[k] = false end end
     RemoveSilentAimHook()
     for _, conn in pairs(Connections) do pcall(function() conn:Disconnect() end) end
     Connections = {}
@@ -972,13 +1106,14 @@ ENV._ChinonKill[PLACE_ID] = function()
     ENV._ChinonTWW_UI = nil
     ENV._ChinonTWW_SetVisible = nil
     ENV._ChinonKill[PLACE_ID] = nil
-    print("[TWW] Kill executado — tudo limpo.")
+    print("[TWW] Kill executado.")
 end
 
 -- ============================================================
--- INICIALIZACAO
+-- INIT
 -- ============================================================
 BuildTwwUI()
 StartLoops()
-
-print("[TWW] Modulo completo carregado (ESP + Aimbot + Silent Aim + Radar + Hooks).")
+InstallCharacterHooks()
+RefreshOriginalStats()
+print("[TWW] Modulo v15 carregado — UI reorganizada + Evento Natal + Character.")
