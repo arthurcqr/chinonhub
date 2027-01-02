@@ -1,13 +1,13 @@
 -- language: Lua, file: the_wild_west.lua, target: Roblox executores
--- CHINON HUB TWW — Modulo completo (UI + ESP + Aimbot + Radar + Misc + Kill Hook)
+-- CHINON HUB TWW — Modulo completo (UI + ESP + Aimbot + Silent Aim + Radar + Misc + Kill Hook)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local RS = game:GetService("ReplicatedStorage")
 
--- Trava de LocalPlayer e PlayerGui (corrige erro WaitForChild em nil)
 local LP = Players.LocalPlayer or Players:WaitForChild("LocalPlayer", 10)
 local playerGui = LP:WaitForChild("PlayerGui", 30)
 if not playerGui then
@@ -18,12 +18,16 @@ end
 local PLACE_ID = game.PlaceId
 local ENV = (type(getgenv) == "function" and getgenv()) or _G
 
--- Garante que nao ha execucao duplicada se der reload
 if ENV._ChinonTWW_Loaded then
     if ENV._ChinonTWW_ShowUI then pcall(ENV._ChinonTWW_ShowUI, true) end
     return
 end
 ENV._ChinonTWW_Loaded = true
+
+local clonefunction = clonefunction or function(f) return f end
+local newcclosure = newcclosure or clonefunction
+local hookfunction = hookfunction or (hookmetamethod and function(f, h) return f end)
+local restorefunction = restorefunction
 
 -- ============================================================
 -- CONFIG E ESTADO
@@ -49,7 +53,10 @@ local Config = {
     -- Misc
     Fullbright = false, NoFog = false, NoRagdoll = false, InfiniteStamina = false,
     NoFallDamage = false, InfiniteAmmo = false, InstantReload = false, NoRecoil = false,
-    NoSpread = false, NoFireRateDelay = false, SilentAim = false, AimAssist = false,
+    NoSpread = false, NoFireRateDelay = false, AimAssist = false,
+    -- Silent Aim
+    SilentAim = false, SilentAimFOV = 300, SilentAimWallcheck = false,
+    SilentAimPlayers = true, SilentAimNPC = true, SilentAimAnimals = true,
     -- Auto Mine
     AutoMine = false, AutoMineMode = "pathfind", AutoMineRadius = 500,
     -- Radar
@@ -61,12 +68,182 @@ local Connections = {}
 local Drawings = {}
 local Highlights = {}
 local RadarDots = {}
-local CachedTargets = {}
-local AimbotTarget = nil
+local SilentAimOldInit = nil
+local SilentAimHookActive = false
 
 local function Track(conn)
     table.insert(Connections, conn)
     return conn
+end
+
+-- ============================================================
+-- REFERENCIAS DO JOGO (WORKSPACE_Entities, Utils, ProjectileHandler)
+-- ============================================================
+local we = Workspace:FindFirstChild("WORKSPACE_Entities")
+local AnimalsFolder = we and we:FindFirstChild("Animals")
+local NPCsFolder = we and we:FindFirstChild("NPCs")
+local PlayersFolder = we and we:FindFirstChild("Players")
+
+local Utils = nil
+local ProjectileHandler = nil
+
+local okUtils, resUtils = pcall(function() return require(RS.Modules.Utils.Utils) end)
+if okUtils then Utils = resUtils end
+
+local okPH, resPH = pcall(function() return require(RS.SharedModules.World.ProjectileHandler) end)
+if okPH then ProjectileHandler = resPH end
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+
+-- ============================================================
+-- UTIL: VISIBILIDADE + TARGET
+-- ============================================================
+local function GetLocalChar()
+    if not we then return nil end
+    return we:FindFirstChild(LP.Name, true)
+end
+
+local function IsPartVisible(part, origin)
+    if not part or not Utils then return false end
+    local char = GetLocalChar()
+    if not char then return false end
+    local ignoreList
+    local ok = pcall(function()
+        ignoreList = rawget(Utils, "GetIgnoreList")({})
+    end)
+    if not ok or not ignoreList then return false end
+    rayParams.FilterDescendantsInstances = ignoreList
+    local dir = part.Position - origin
+    local result = Workspace:Raycast(origin, dir, rayParams)
+    if not result then return true end
+    return result.Instance:IsDescendantOf(part.Parent)
+end
+
+local function IsValidSilentTarget(char)
+    if not char or not char:IsA("Model") then return false end
+    if char.Name == LP.Name then return false end
+    if char:FindFirstChild("Owner") and char.Owner.Value == LP then return false end
+    if char:FindFirstChildOfClass("ForceField") then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    return true
+end
+
+local function CollectSilentTargets()
+    local list = {}
+    if not we then return list end
+    if Config.SilentAimPlayers and PlayersFolder then
+        for _, char in ipairs(PlayersFolder:GetChildren()) do
+            if IsValidSilentTarget(char) then table.insert(list, char) end
+        end
+    end
+    if Config.SilentAimAnimals and AnimalsFolder then
+        for _, char in ipairs(AnimalsFolder:GetChildren()) do
+            if IsValidSilentTarget(char) then table.insert(list, char) end
+        end
+    end
+    if Config.SilentAimNPC and NPCsFolder then
+        for _, group in ipairs(NPCsFolder:GetChildren()) do
+            if group.ClassName == "Model" and group:FindFirstChildOfClass("Humanoid") then
+                if IsValidSilentTarget(group) then table.insert(list, group) end
+            else
+                for _, char in ipairs(group:GetChildren()) do
+                    if char.ClassName == "Model" and char:FindFirstChildOfClass("Humanoid") then
+                        if IsValidSilentTarget(char) then table.insert(list, char) end
+                    end
+                end
+            end
+        end
+    end
+    return list
+end
+
+local function GetTargetPart(char)
+    return char:FindFirstChild("Head") or char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+end
+
+-- Retorna a parte do alvo mais próximo dentro do FOV (ou nil)
+local function FindSilentAimTarget(origin)
+    if not Config.SilentAim then return nil end
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local center = UIS:GetMouseLocation()
+    local isMobile = UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled
+    if isMobile then
+        center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    end
+    local bestPart, bestDist = nil, Config.SilentAimFOV
+
+    for _, char in ipairs(CollectSilentTargets()) do
+        local part = GetTargetPart(char)
+        if part then
+            local pos, onScreen = cam:WorldToViewportPoint(part.Position)
+            if onScreen then
+                if Config.SilentAimWallcheck then
+                    local vis = IsPartVisible(part, origin)
+                    if not vis then
+                        local alt = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+                        if alt then vis = IsPartVisible(alt, origin) end
+                        if not vis then continue end
+                    end
+                end
+                local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestPart = part
+                end
+            end
+        end
+    end
+    return bestPart
+end
+
+-- ============================================================
+-- HOOK NO PROJECTILE HANDLER (SILENT AIM)
+-- ============================================================
+local function InstallSilentAimHook()
+    if SilentAimHookActive or not ProjectileHandler then return false end
+    local rawInit = rawget(ProjectileHandler, "InitProjectiles")
+    if type(rawInit) ~= "function" then return false end
+
+    local old
+    old = clonefunction(hookfunction(rawInit, newcclosure(function(self, projectileType, projData, args, ...)
+        if projectileType == "GunProjectile" and Config.SilentAim then
+            local origin = args and rawget(args, "origin")
+            if origin then
+                local targetPart = FindSilentAimTarget(origin)
+                if targetPart then
+                    rawset(args, "accuracy", 1)
+                    local projPower = rawget(projData, "ProjectilePower") or 100
+                    local time = (origin - targetPart.Position).Magnitude / projPower
+                    local predicted = targetPart.Position
+                        + targetPart.AssemblyLinearVelocity * time
+                        + Vector3.new(0, 32, 0) * 0.5 * (time ^ 2)
+                    local dir = (predicted - origin).Unit
+                    rawset(args, "direction", dir)
+                    return old(self, projectileType, projData, args, ...)
+                end
+            end
+        end
+        return old(self, projectileType, projData, args, ...)
+    end)))
+
+    SilentAimOldInit = old
+    SilentAimHookActive = true
+    return true
+end
+
+local function RemoveSilentAimHook()
+    if not SilentAimHookActive then return end
+    if restorefunction and SilentAimOldInit and ProjectileHandler then
+        pcall(function()
+            restorefunction(rawget(ProjectileHandler, "InitProjectiles"), SilentAimOldInit)
+        end)
+    end
+    SilentAimHookActive = false
+    SilentAimOldInit = nil
 end
 
 -- ============================================================
@@ -110,7 +287,7 @@ local function ApplyLighting(restore)
 end
 
 -- ============================================================
--- FUNCOES AUXILIARES (ESP/AIMBOT/RADAR)
+-- ESP / DRAWINGS
 -- ============================================================
 local function GetCharacterRoot(plrOrModel)
     local char = (plrOrModel.Character or plrOrModel)
@@ -118,10 +295,6 @@ local function GetCharacterRoot(plrOrModel)
     local hrp = char:FindFirstChild("HumanoidRootPart")
     local hum = char:FindFirstChildOfClass("Humanoid")
     return hrp, hum, char
-end
-
-local function GetCamera()
-    return Workspace.CurrentCamera
 end
 
 local function CreateDrawing(class, props, parentTable)
@@ -132,9 +305,7 @@ local function CreateDrawing(class, props, parentTable)
         return d
     end)
     if ok and obj then
-        if parentTable then
-            table.insert(parentTable, obj)
-        end
+        if parentTable then table.insert(parentTable, obj) end
         return obj
     end
     return nil
@@ -152,98 +323,81 @@ local function CleanupHighlights()
     Highlights = {}
 end
 
--- ============================================================
--- ESP / CHAMS / DRAWINGS
--- ============================================================
-local function CreateHighlight(model, color, fillColor)
+local function CreateHighlight(model, color)
     if not model then return end
     local hl = Instance.new("Highlight")
     hl.Adornee = model
-    hl.FillColor = fillColor or Color3.fromRGB(230, 45, 55)
+    hl.FillColor = color
     hl.FillTransparency = 0.5
-    hl.OutlineColor = color or Color3.fromRGB(255, 255, 255)
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
     hl.OutlineTransparency = 0
     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     hl.Parent = model
     table.insert(Highlights, hl)
 end
 
-local function GetEntityCategory(inst)
-    local name = inst.Name:lower()
-    local parent = inst.Parent and inst.Parent.Name:lower() or ""
-    if inst:FindFirstChildOfClass("Humanoid") then
-        if parent:find("npc") or name:find("npc") or name:find("bandit") or name:find("lawman") then
-            return "NPC"
-        end
-        return "NPC"
-    end
-    if name:find("horse") or name:find("steer") or name:find("bison") or name:find("deer") or name:find("wolf") or name:find("bear") or name:find("cougar") then
-        return "Animal"
-    end
-    if name:find("ore") or name:find("gold") or name:find("silver") or name:find("copper") or name:find("coal") or name:find("iron") then
-        return "Ore"
-    end
-    if name:find("loot") or name:find("chest") or name:find("crate") or name:find("bag") then
-        return "Loot"
-    end
-    return "Prop"
-end
-
 local function ProcessESP()
-    local cam = GetCamera()
+    local cam = Workspace.CurrentCamera
     if not cam then return end
     local myHRP = GetCharacterRoot(LP)
     if not myHRP then return end
     local myPos = myHRP.Position
-    local camPos = cam.CFrame.Position
 
     CleanupDrawings()
     CleanupHighlights()
 
     local entities = {}
 
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP and Config.ESP_Players then
-            local hrp, hum, char = GetCharacterRoot(plr)
-            if hrp and hum and hum.Health > 0 then
-                local dist = (myPos - hrp.Position).Magnitude
-                if dist <= Config.MaxPlayerDist then
-                    table.insert(entities, {
-                        model = char, hrp = hrp, hum = hum,
-                        name = plr.Name, dist = dist, kind = "Player",
-                        color = Color3.fromRGB(255, 80, 80)
-                    })
+    -- Jogadores
+    if Config.ESP_Players then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP then
+                local hrp, hum, char = GetCharacterRoot(plr)
+                if hrp and hum and hum.Health > 0 then
+                    local dist = (myPos - hrp.Position).Magnitude
+                    if dist <= Config.MaxPlayerDist then
+                        table.insert(entities, { model = char, hrp = hrp, hum = hum, name = plr.Name, dist = dist, kind = "Player", color = Color3.fromRGB(255, 80, 80) })
+                    end
                 end
             end
         end
     end
 
+    -- NPCs e Animais (via WORKSPACE_Entities para performance)
     if Config.ESP_NPC or Config.ESP_NPCAI or Config.ESP_Animals then
-        for _, inst in ipairs(Workspace:GetDescendants()) do
-            if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") then
-                local hrp = inst:FindFirstChild("HumanoidRootPart")
-                local hum = inst:FindFirstChildOfClass("Humanoid")
-                if hrp and hum and hum.Health > 0 then
-                    local cat = GetEntityCategory(inst)
-                    local dist = (myPos - hrp.Position).Magnitude
-                    local shouldDraw = false
-                    local color = Color3.fromRGB(255, 255, 255)
-                    if cat == "NPC" then
-                        if Config.ESP_NPC then shouldDraw = true; color = Color3.fromRGB(255, 170, 50) end
-                        if Config.ESP_NPCAI and Config.ESP_NPCAI then shouldDraw = true; color = Color3.fromRGB(255, 100, 50) end
-                        if dist <= Config.MaxNPCDist and shouldDraw then
-                            table.insert(entities, {
-                                model = inst, hrp = hrp, hum = hum,
-                                name = inst.Name, dist = dist, kind = "NPC", color = color
-                            })
+        if NPCsFolder then
+            for _, group in ipairs(NPCsFolder:GetChildren()) do
+                local candidates = {}
+                if group.ClassName == "Model" and group:FindFirstChildOfClass("Humanoid") then
+                    candidates = { group }
+                else
+                    for _, c in ipairs(group:GetChildren()) do
+                        if c.ClassName == "Model" and c:FindFirstChildOfClass("Humanoid") then
+                            table.insert(candidates, c)
                         end
-                    elseif cat == "Animal" and Config.ESP_Animals then
+                    end
+                end
+                for _, char in ipairs(candidates) do
+                    local hrp = char:FindFirstChild("HumanoidRootPart")
+                    local hum = char:FindFirstChildOfClass("Humanoid")
+                    if hrp and hum and hum.Health > 0 then
+                        local dist = (myPos - hrp.Position).Magnitude
+                        if (Config.ESP_NPC or Config.ESP_NPCAI) and dist <= Config.MaxNPCDist then
+                            table.insert(entities, { model = char, hrp = hrp, hum = hum, name = char.Name, dist = dist, kind = "NPC", color = Color3.fromRGB(255, 170, 50) })
+                        end
+                    end
+                end
+            end
+        end
+        if Config.ESP_Animals and AnimalsFolder then
+            for _, char in ipairs(AnimalsFolder:GetChildren()) do
+                if char:IsA("Model") then
+                    local hrp = char:FindFirstChild("HumanoidRootPart")
+                    local hum = char:FindFirstChildOfClass("Humanoid")
+                    if hrp and hum and hum.Health > 0 then
+                        local dist = (myPos - hrp.Position).Magnitude
                         if dist <= Config.MaxAnimalDist then
-                            table.insert(entities, {
-                                model = inst, hrp = hrp, hum = hum,
-                                name = inst.Name, dist = dist, kind = "Animal",
-                                color = Color3.fromRGB(80, 255, 120)
-                            })
+                            table.insert(entities, { model = char, hrp = hrp, hum = hum, name = char.Name, dist = dist, kind = "Animal", color = Color3.fromRGB(80, 255, 120) })
                         end
                     end
                 end
@@ -253,18 +407,12 @@ local function ProcessESP()
 
     for _, e in ipairs(entities) do
         if Config.ESP_Chams and e.model then
-            CreateHighlight(e.model, e.color, e.color)
+            CreateHighlight(e.model, e.color)
         end
-
-        local head = e.hrp
-        if e.model and e.model:FindFirstChild("Head") then head = e.model.Head end
-
+        local head = e.model and e.model:FindFirstChild("Head") or e.hrp
         local headVec, onScreen = cam:WorldToViewportPoint(head.Position)
-        local rootVec = cam:WorldToViewportPoint(e.hrp.Position)
-
         if onScreen then
             local dist = math.floor(e.dist)
-            -- Box simples calculada por distancia
             local boxHeight = math.clamp(1800 / math.max(dist, 1), 20, 300)
             local boxWidth = boxHeight * 0.45
 
@@ -272,82 +420,55 @@ local function ProcessESP()
                 CreateDrawing("Square", {
                     Size = Vector2.new(boxWidth, boxHeight),
                     Position = Vector2.new(headVec.X - boxWidth / 2, headVec.Y),
-                    Color = e.color,
-                    Thickness = 1.5,
-                    Visible = true
+                    Color = e.color, Thickness = 1.5, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_HeadCircle then
                 CreateDrawing("Circle", {
                     Position = Vector2.new(headVec.X, headVec.Y),
-                    Radius = 6,
-                    Color = e.color,
-                    Thickness = 1.5,
-                    Visible = true
+                    Radius = 6, Color = e.color, Thickness = 1.5, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_HeadPoint then
                 CreateDrawing("Circle", {
                     Position = Vector2.new(headVec.X, headVec.Y),
-                    Radius = 2,
-                    Color = Color3.fromRGB(255, 255, 255),
-                    Filled = true,
-                    Visible = true
+                    Radius = 2, Color = Color3.fromRGB(255, 255, 255), Filled = true, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_Tracers then
                 CreateDrawing("Line", {
                     From = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y),
                     To = Vector2.new(headVec.X, headVec.Y),
-                    Color = e.color,
-                    Thickness = 1.5,
-                    Visible = true
+                    Color = e.color, Thickness = 1.5, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_HealthBar then
                 local hpPct = math.clamp(e.hum.Health / math.max(e.hum.MaxHealth, 1), 0, 1)
                 CreateDrawing("Line", {
                     From = Vector2.new(headVec.X - boxWidth / 2 - 6, headVec.Y),
                     To = Vector2.new(headVec.X - boxWidth / 2 - 6, headVec.Y + boxHeight),
-                    Color = Color3.fromRGB(0, 0, 0),
-                    Thickness = 4,
-                    Visible = true
+                    Color = Color3.fromRGB(0, 0, 0), Thickness = 4, Visible = true
                 }, Drawings)
                 CreateDrawing("Line", {
                     From = Vector2.new(headVec.X - boxWidth / 2 - 6, headVec.Y + boxHeight * (1 - hpPct)),
                     To = Vector2.new(headVec.X - boxWidth / 2 - 6, headVec.Y + boxHeight),
-                    Color = Color3.fromRGB(0, 255, 0),
-                    Thickness = 3,
-                    Visible = true
+                    Color = Color3.fromRGB(0, 255, 0), Thickness = 3, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_Health then
                 CreateDrawing("Text", {
                     Position = Vector2.new(headVec.X, headVec.Y - 15),
                     Text = string.format("%d HP", math.floor(e.hum.Health)),
-                    Size = 13,
-                    Color = Color3.fromRGB(255, 255, 255),
-                    Center = true,
-                    Visible = true
+                    Size = 13, Color = Color3.fromRGB(255, 255, 255), Center = true, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_Distance then
                 CreateDrawing("Text", {
                     Position = Vector2.new(headVec.X, headVec.Y + boxHeight + 4),
                     Text = string.format("[%s] %dm", e.kind, dist),
-                    Size = 13,
-                    Color = Color3.fromRGB(255, 255, 255),
-                    Center = true,
-                    Visible = true
+                    Size = 13, Color = Color3.fromRGB(255, 255, 255), Center = true, Visible = true
                 }, Drawings)
             end
-
             if Config.ESP_Bones and e.model then
                 local points = {
                     e.model:FindFirstChild("Head"),
@@ -366,134 +487,52 @@ local function ProcessESP()
                     end
                 end
                 for i = 1, #bones - 1 do
-                    CreateDrawing("Line", {
-                        From = bones[i],
-                        To = bones[i + 1],
-                        Color = e.color,
-                        Thickness = 1.2,
-                        Visible = true
-                    }, Drawings)
+                    CreateDrawing("Line", { From = bones[i], To = bones[i + 1], Color = e.color, Thickness = 1.2, Visible = true }, Drawings)
                 end
             end
         end
     end
 
-    -- Radar / FOV Circle
+    -- Radar
     if Config.RadarEnabled then
         local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
         CreateDrawing("Circle", {
-            Position = center,
-            Radius = Config.RadarSize / 2,
-            Color = Color3.fromRGB(230, 45, 55),
-            Thickness = 1,
-            Filled = false,
-            Visible = true
+            Position = center, Radius = Config.RadarSize / 2,
+            Color = Color3.fromRGB(230, 45, 55), Thickness = 1, Filled = false, Visible = true
         }, Drawings)
         local scale = (Config.RadarSize / 2) / math.max(Config.RadarRange, 1)
         for _, e in ipairs(entities) do
             local rel = e.hrp.Position - myPos
-            local rel2D = Vector2.new(rel.X, rel.Z)
-            local vp = Vector2.new(center.X + rel2D.X * scale, center.Y + rel2D.Y * scale)
+            local vp = Vector2.new(center.X + rel.X * scale, center.Y + rel.Z * scale)
             if (vp - center).Magnitude <= Config.RadarSize / 2 then
-                CreateDrawing("Circle", {
-                    Position = vp,
-                    Radius = 3,
-                    Color = e.color,
-                    Filled = true,
-                    Visible = true
-                }, Drawings)
+                CreateDrawing("Circle", { Position = vp, Radius = 3, Color = e.color, Filled = true, Visible = true }, Drawings)
             end
         end
     end
 
-    if Config.ShowFOV and Config.AimbotEnabled then
+    -- FOV circle do Silent Aim / Aimbot
+    if (Config.SilentAim or (Config.AimbotEnabled and Config.ShowFOV)) then
+        local fov = Config.SilentAim and Config.SilentAimFOV or Config.AimbotFOV
+        local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+        if not (UIS.TouchEnabled and not UIS.KeyboardEnabled and not UIS.MouseEnabled) then
+            center = UIS:GetMouseLocation()
+        end
         CreateDrawing("Circle", {
-            Position = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2),
-            Radius = Config.AimbotFOV / 2,
-            Color = Color3.fromRGB(255, 255, 255),
-            Thickness = 1,
-            Filled = false,
-            Visible = true
+            Position = center, Radius = fov, Color = Color3.fromRGB(255, 255, 255),
+            Thickness = 1, Filled = false, Visible = true
         }, Drawings)
     end
 end
 
 -- ============================================================
--- AIMBOT
+-- AIMBOT (camera)
 -- ============================================================
-local function IsFriend(plr)
-    return false -- adapte se houver sistema de amigos
-end
-
-local function GetClosestTarget()
-    local cam = GetCamera()
-    if not cam then return nil end
-    local myHRP = GetCharacterRoot(LP)
-    if not myHRP then return nil end
-    local myPos = myHRP.Position
-    local screenCenter = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
-    local best, bestDist = nil, math.huge
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LP and Config.AimbotPlayers and not (Config.AimbotExcludeFriends and IsFriend(plr)) then
-            local hrp, hum, char = GetCharacterRoot(plr)
-            if hrp and hum and (not Config.AimbotIgnoreDead or hum.Health > 0) then
-                local part = char:FindFirstChild(Config.AimbotHitPart) or hrp
-                local pos = part.Position
-                local dist = (myPos - pos).Magnitude
-                if dist <= Config.AimbotMaxDist then
-                    local onScreen, vp = cam:WorldToViewportPoint(pos)
-                    if onScreen then
-                        local dCenter = (Vector2.new(vp.X, vp.Y) - screenCenter).Magnitude
-                        if dCenter <= Config.AimbotFOV / 2 and dCenter < bestDist then
-                            best = part
-                            bestDist = dCenter
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    if Config.AimbotNPC or Config.AimbotAnimals then
-        for _, inst in ipairs(Workspace:GetDescendants()) do
-            if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") then
-                local hrp = inst:FindFirstChild("HumanoidRootPart")
-                local hum = inst:FindFirstChildOfClass("Humanoid")
-                if hrp and hum and (not Config.AimbotIgnoreDead or hum.Health > 0) then
-                    local cat = GetEntityCategory(inst)
-                    local eligible = false
-                    if cat == "NPC" and Config.AimbotNPC then eligible = true end
-                    if cat == "Animal" and Config.AimbotAnimals then eligible = true end
-                    if eligible then
-                        local part = inst:FindFirstChild(Config.AimbotHitPart) or hrp
-                        local pos = part.Position
-                        local dist = (myPos - pos).Magnitude
-                        if dist <= Config.AimbotMaxDist then
-                            local onScreen, vp = cam:WorldToViewportPoint(pos)
-                            if onScreen then
-                                local dCenter = (Vector2.new(vp.X, vp.Y) - screenCenter).Magnitude
-                                if dCenter <= Config.AimbotFOV / 2 and dCenter < bestDist then
-                                    best = part
-                                    bestDist = dCenter
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    return best
-end
-
 local function ProcessAimbot(dt)
     if not Config.AimbotEnabled then return end
-    local cam = GetCamera()
+    local cam = Workspace.CurrentCamera
     if not cam then return end
-    local keyDown = false
     local key = Config.AimbotKey
+    local keyDown = false
     if key == "MouseButton2" then keyDown = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
     elseif key == "MouseButton1" then keyDown = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
     elseif key == "E" then keyDown = UIS:IsKeyDown(Enum.KeyCode.E)
@@ -501,11 +540,50 @@ local function ProcessAimbot(dt)
     elseif key == "Shift" then keyDown = UIS:IsKeyDown(Enum.KeyCode.LeftShift) end
     if not keyDown then return end
 
-    local target = GetClosestTarget()
-    if target then
-        local pos = target.Position
+    local myHRP = GetCharacterRoot(LP)
+    if not myHRP then return end
+    local myPos = myHRP.Position
+    local screenCenter = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+    local bestPart, bestDist = nil, Config.AimbotFOV / 2
+
+    local function checkChar(char)
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if not hum or hum.Health <= 0 or not hrp then return end
+        local part = char:FindFirstChild(Config.AimbotHitPart) or hrp
+        local pos = part.Position
+        if (myPos - pos).Magnitude > Config.AimbotMaxDist then return end
+        local onScreen, vp = cam:WorldToViewportPoint(pos)
+        if not onScreen then return end
+        local d = (Vector2.new(vp.X, vp.Y) - screenCenter).Magnitude
+        if d < bestDist then
+            bestDist = d
+            bestPart = part
+        end
+    end
+
+    if Config.AimbotPlayers then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP and plr.Character then checkChar(plr.Character) end
+        end
+    end
+    if Config.AimbotNPC and NPCsFolder then
+        for _, g in ipairs(NPCsFolder:GetChildren()) do
+            if g.ClassName == "Model" then checkChar(g) end
+            for _, c in ipairs(g:GetChildren()) do
+                if c.ClassName == "Model" then checkChar(c) end
+            end
+        end
+    end
+    if Config.AimbotAnimals and AnimalsFolder then
+        for _, c in ipairs(AnimalsFolder:GetChildren()) do
+            if c:IsA("Model") then checkChar(c) end
+        end
+    end
+
+    if bestPart then
         local camPos = cam.CFrame.Position
-        local dir = (pos - camPos).Unit
+        local dir = (bestPart.Position - camPos).Unit
         local cf = CFrame.new(camPos, camPos + dir)
         local smooth = math.max(Config.AimbotSmooth, 0.01)
         cam.CFrame = cam.CFrame:Lerp(cf, math.clamp(1 / (smooth * 10), 0, 1))
@@ -513,26 +591,20 @@ local function ProcessAimbot(dt)
 end
 
 -- ============================================================
--- MISC LOOP (personagem, armas, auto mine)
+-- MISC
 -- ============================================================
 local function ProcessMisc()
     local char = LP.Character
     if char then
         local hum = char:FindFirstChildOfClass("Humanoid")
         if hum then
-            if Config.InfiniteStamina then
-                pcall(function() hum.WalkSpeed = 32 end)
-            else
-                pcall(function() hum.WalkSpeed = 16 end)
-            end
-            if Config.NoRagdoll then
-                pcall(function() hum.PlatformStand = false end)
-            end
+            pcall(function()
+                hum.WalkSpeed = Config.InfiniteStamina and 32 or 16
+                if Config.NoRagdoll then hum.PlatformStand = false end
+            end)
         end
     end
-    if Config.Fullbright or Config.NoFog then
-        ApplyLighting(false)
-    end
+    if Config.Fullbright or Config.NoFog then ApplyLighting(false) end
 end
 
 -- ============================================================
@@ -543,9 +615,11 @@ local function StartLoops()
     if renderConn then renderConn:Disconnect() end
     renderConn = RunService.RenderStepped:Connect(function(dt)
         pcall(function()
-            if Config.ESP_Players or Config.ESP_NPC or Config.ESP_Animals or Config.ESP_Chams or Config.ESP_Box or Config.ESP_Tracers or Config.ESP_HealthBar or Config.ESP_Bones or Config.RadarEnabled or Config.ShowFOV or Config.ESP_HeadCircle or Config.ESP_HeadPoint or Config.ESP_Distance then
-                ProcessESP()
-            end
+            local anyESP = Config.ESP_Players or Config.ESP_NPC or Config.ESP_NPCAI or Config.ESP_Animals
+                or Config.ESP_Chams or Config.ESP_Box or Config.ESP_Tracers or Config.ESP_HealthBar
+                or Config.ESP_Bones or Config.RadarEnabled or Config.ShowFOV or Config.ESP_HeadCircle
+                or Config.ESP_HeadPoint or Config.ESP_Distance or Config.SilentAim
+            if anyESP then ProcessESP() end
             ProcessAimbot(dt)
             ProcessMisc()
         end)
@@ -554,11 +628,10 @@ local function StartLoops()
 end
 
 -- ============================================================
--- UI DO JOGO (THE WILD WEST CONFIG)
+-- UI DO JOGO
 -- ============================================================
 local function BuildTwwUI()
     if TwwUI.gui and TwwUI.gui.Parent then TwwUI.gui:Destroy() end
-
     local gui = Instance.new("ScreenGui")
     gui.Name = "ChinonTWW_UI"
     gui.ResetOnSpawn = false
@@ -572,10 +645,7 @@ local function BuildTwwUI()
     Main.Size = UDim2.new(0, 720, 0, 540)
     Main.Position = UDim2.new(0.5, -360, 0.5, -270)
     Main.BackgroundColor3 = Color3.fromRGB(10, 10, 13)
-    Main.BorderSizePixel = 0
-    Main.Active = true
-    Main.ClipsDescendants = true
-    Main.Parent = gui
+    Main.BorderSizePixel = 0; Main.Active = true; Main.ClipsDescendants = true; Main.Parent = gui
     Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
     local stroke = Instance.new("UIStroke"); stroke.Color = Color3.fromRGB(40, 40, 48); stroke.Thickness = 1; stroke.Parent = Main
 
@@ -587,17 +657,12 @@ local function BuildTwwUI()
         end
     end))
     Track(UIS.InputEnded:Connect(function(i)
-        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-            dragTarget = nil
-        end
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragTarget = nil end
     end))
 
     local TopBar = Instance.new("Frame")
-    TopBar.Size = UDim2.new(1, 0, 0, 52)
-    TopBar.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
-    TopBar.BorderSizePixel = 0
-    TopBar.Active = true
-    TopBar.Parent = Main
+    TopBar.Size = UDim2.new(1, 0, 0, 52); TopBar.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+    TopBar.BorderSizePixel = 0; TopBar.Active = true; TopBar.Parent = Main
     Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 12)
     TopBar.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
@@ -638,6 +703,7 @@ local function BuildTwwUI()
     local tabs = {
         { key = "ESP", label = "ESP" },
         { key = "AIMBOT", label = "Aimbot" },
+        { key = "SILENT", label = "Silent" },
         { key = "MISC", label = "Misc" },
         { key = "RADAR", label = "Radar" },
     }
@@ -718,7 +784,7 @@ local function BuildTwwUI()
         btn.MouseButton1Click:Connect(function() setter(not getter()); refresh() end)
     end
 
-    local function AddRowSlider(list, label, min, max, getter, setter, fmt)
+    local function AddRowSlider(list, label, min, max, getter, setter)
         local row = Instance.new("Frame")
         row.Size = UDim2.new(1, -16, 0, 46); row.BackgroundTransparency = 1; row.Parent = list
         local lbl = Instance.new("TextLabel")
@@ -728,8 +794,7 @@ local function BuildTwwUI()
         lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
         local valLbl = Instance.new("TextLabel")
         valLbl.Size = UDim2.new(0, 70, 0, 18); valLbl.Position = UDim2.new(1, -78, 0, 2)
-        valLbl.BackgroundTransparency = 1
-        valLbl.Text = fmt and fmt(getter()) or tostring(math.floor(getter()))
+        valLbl.BackgroundTransparency = 1; valLbl.Text = tostring(math.floor(getter()))
         valLbl.TextColor3 = Color3.fromRGB(230, 45, 55); valLbl.Font = Enum.Font.GothamBold; valLbl.TextSize = 12
         valLbl.TextXAlignment = Enum.TextXAlignment.Right; valLbl.Parent = row
         local bar = Instance.new("Frame")
@@ -744,7 +809,7 @@ local function BuildTwwUI()
             local v = math.clamp(getter(), min, max)
             local ratio = (v - min) / (max - min)
             fill.Size = UDim2.new(ratio, 0, 1, 0)
-            valLbl.Text = fmt and fmt(v) or tostring(math.floor(v))
+            valLbl.Text = tostring(math.floor(v))
         end
         refresh()
         local click = Instance.new("TextButton")
@@ -763,36 +828,11 @@ local function BuildTwwUI()
             end
         end)
         Track(UIS.InputChanged:Connect(function(i)
-            if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-                updateFromInput(i.Position)
-            end
+            if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then updateFromInput(i.Position) end
         end))
         Track(UIS.InputEnded:Connect(function(i)
             if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
         end))
-    end
-
-    local function AddRowCycle(list, label, options, getter, setter)
-        local row = Instance.new("Frame")
-        row.Size = UDim2.new(1, -16, 0, 34); row.BackgroundTransparency = 1; row.Parent = list
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -140, 1, 0); lbl.Position = UDim2.new(0, 8, 0, 0)
-        lbl.BackgroundTransparency = 1; lbl.Text = label
-        lbl.TextColor3 = Color3.fromRGB(230, 230, 236); lbl.Font = Enum.Font.Gotham; lbl.TextSize = 12
-        lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0, 120, 0, 26); btn.Position = UDim2.new(1, -128, 0.5, -13)
-        btn.BackgroundColor3 = Color3.fromRGB(30, 30, 38); btn.Text = ""
-        btn.TextColor3 = Color3.fromRGB(230, 45, 55); btn.Font = Enum.Font.GothamBold; btn.TextSize = 11
-        btn.AutoButtonColor = false; btn.Parent = row
-        Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-        local function refresh() btn.Text = tostring(getter()) end
-        refresh()
-        btn.MouseButton1Click:Connect(function()
-            local cur = getter(); local idx = 1
-            for i, o in ipairs(options) do if o == cur then idx = i; break end end
-            setter(options[(idx % #options) + 1]); refresh()
-        end)
     end
 
     local C = Config
@@ -834,28 +874,35 @@ local function BuildTwwUI()
     AddRowSlider(l4, "Max Ore Dist", 100, 2000, function() return C.MaxOreDist end, function(v) C.MaxOreDist = v end)
     AddRowSlider(l4, "Max Loot Dist", 100, 2000, function() return C.MaxLootDist end, function(v) C.MaxLootDist = v end)
 
-    -- AIMBOT
+    -- Aimbot
     local aimPage = pages["AIMBOT"]
     local a1, al1 = MakeCard(aimPage, "Aimbot Geral", 8); a1.LayoutOrder = 1
     AddRowSwitch(al1, "Aimbot Enabled", function() return C.AimbotEnabled end, function(v) C.AimbotEnabled = v end)
-    AddRowCycle(al1, "Aimbot Key", {"MouseButton2", "MouseButton1", "E", "Q", "Shift"}, function() return C.AimbotKey end, function(v) C.AimbotKey = v end)
-    AddRowCycle(al1, "Hit Part", {"Head", "HumanoidRootPart", "UpperTorso", "Torso"}, function() return C.AimbotHitPart end, function(v) C.AimbotHitPart = v end)
     AddRowSlider(al1, "Smooth", 0, 10, function() return C.AimbotSmooth end, function(v) C.AimbotSmooth = v end)
     AddRowSlider(al1, "FOV", 50, 800, function() return C.AimbotFOV end, function(v) C.AimbotFOV = v end)
     AddRowSlider(al1, "Max Dist", 50, 1500, function() return C.AimbotMaxDist end, function(v) C.AimbotMaxDist = v end)
     AddRowSwitch(al1, "Show FOV Circle", function() return C.ShowFOV end, function(v) C.ShowFOV = v end)
-    AddRowSwitch(al1, "Visible Only", function() return C.AimbotVisibleOnly end, function(v) C.AimbotVisibleOnly = v end)
     AddRowSwitch(al1, "Ignore Dead", function() return C.AimbotIgnoreDead end, function(v) C.AimbotIgnoreDead = v end)
-    AddRowSwitch(al1, "Exclude Friends", function() return C.AimbotExcludeFriends end, function(v) C.AimbotExcludeFriends = v end)
-    AddRowSwitch(al1, "Recoil Control", function() return C.AimbotRecoilControl end, function(v) C.AimbotRecoilControl = v end)
+    AddRowSwitch(al1, "Target Players", function() return C.AimbotPlayers end, function(v) C.AimbotPlayers = v end)
+    AddRowSwitch(al1, "Target NPC", function() return C.AimbotNPC end, function(v) C.AimbotNPC = v end)
+    AddRowSwitch(al1, "Target Animals", function() return C.AimbotAnimals end, function(v) C.AimbotAnimals = v end)
 
-    local a2, al2 = MakeCard(aimPage, "Alvos", 0); a2.LayoutOrder = 2
-    AddRowSwitch(al2, "Target Players", function() return C.AimbotPlayers end, function(v) C.AimbotPlayers = v end)
-    AddRowSwitch(al2, "Target NPC", function() return C.AimbotNPC end, function(v) C.AimbotNPC = v end)
-    AddRowSwitch(al2, "  Hostile Only", function() return C.AimbotHostileNPCOnly end, function(v) C.AimbotHostileNPCOnly = v end)
-    AddRowSwitch(al2, "Target Animals", function() return C.AimbotAnimals end, function(v) C.AimbotAnimals = v end)
+    -- Silent Aim
+    local silPage = pages["SILENT"]
+    local s1, sl1 = MakeCard(silPage, "Silent Aim", 8); s1.LayoutOrder = 1
+    AddRowSwitch(sl1, "Silent Aim Enabled", function() return C.SilentAim end, function(v)
+        C.SilentAim = v
+        if v then InstallSilentAimHook() else RemoveSilentAimHook() end
+    end)
+    AddRowSlider(sl1, "FOV Size", 50, 800, function() return C.SilentAimFOV end, function(v) C.SilentAimFOV = v end)
+    AddRowSwitch(sl1, "Wallcheck", function() return C.SilentAimWallcheck end, function(v) C.SilentAimWallcheck = v end)
 
-    -- MISC
+    local s2, sl2 = MakeCard(silPage, "Alvos", 0); s2.LayoutOrder = 2
+    AddRowSwitch(sl2, "Target Players", function() return C.SilentAimPlayers end, function(v) C.SilentAimPlayers = v end)
+    AddRowSwitch(sl2, "Target NPC", function() return C.SilentAimNPC end, function(v) C.SilentAimNPC = v end)
+    AddRowSwitch(sl2, "Target Animals", function() return C.SilentAimAnimals end, function(v) C.SilentAimAnimals = v end)
+
+    -- Misc
     local miscPage = pages["MISC"]
     local m1, ml1 = MakeCard(miscPage, "Ambiente", 8); m1.LayoutOrder = 1
     AddRowSwitch(ml1, "Fullbright", function() return C.Fullbright end, function(v) C.Fullbright = v; ApplyLighting(false) end)
@@ -866,21 +913,7 @@ local function BuildTwwUI()
     AddRowSwitch(ml2, "Infinite Stamina", function() return C.InfiniteStamina end, function(v) C.InfiniteStamina = v end)
     AddRowSwitch(ml2, "No Fall Damage", function() return C.NoFallDamage end, function(v) C.NoFallDamage = v end)
 
-    local m3, ml3 = MakeCard(miscPage, "Armas", 0); m3.LayoutOrder = 3
-    AddRowSwitch(ml3, "Infinite Ammo", function() return C.InfiniteAmmo end, function(v) C.InfiniteAmmo = v end)
-    AddRowSwitch(ml3, "Instant Reload", function() return C.InstantReload end, function(v) C.InstantReload = v end)
-    AddRowSwitch(ml3, "No Recoil", function() return C.NoRecoil end, function(v) C.NoRecoil = v end)
-    AddRowSwitch(ml3, "No Spread", function() return C.NoSpread end, function(v) C.NoSpread = v end)
-    AddRowSwitch(ml3, "No Fire Rate Delay", function() return C.NoFireRateDelay end, function(v) C.NoFireRateDelay = v end)
-    AddRowSwitch(ml3, "Silent Aim", function() return C.SilentAim end, function(v) C.SilentAim = v end)
-    AddRowSwitch(ml3, "Aim Assist", function() return C.AimAssist end, function(v) C.AimAssist = v end)
-
-    local m4, ml4 = MakeCard(miscPage, "Auto Mine", 0); m4.LayoutOrder = 4
-    AddRowSwitch(ml4, "Auto Mine", function() return C.AutoMine end, function(v) C.AutoMine = v end)
-    AddRowCycle(ml4, "Modo", {"pathfind", "teleport", "walk"}, function() return C.AutoMineMode end, function(v) C.AutoMineMode = v end)
-    AddRowSlider(ml4, "Radius", 100, 2000, function() return C.AutoMineRadius end, function(v) C.AutoMineRadius = v end)
-
-    -- RADAR
+    -- Radar
     local radarPage = pages["RADAR"]
     local r1, rl1 = MakeCard(radarPage, "Radar", 8); r1.LayoutOrder = 1
     AddRowSwitch(rl1, "Radar Enabled", function() return C.RadarEnabled end, function(v) C.RadarEnabled = v end)
@@ -911,36 +944,28 @@ ENV._ChinonTWW_ShowUI = function(v)
     if not TwwUI.gui or not TwwUI.gui.Parent then BuildTwwUI() end
     if TwwUI.gui then TwwUI.gui.Enabled = v and true or false end
 end
-
 ENV._ChinonTWW_HideUI = function()
     if TwwUI.gui then TwwUI.gui.Enabled = false end
 end
-
 ENV._ChinonTWW_SetVisible = function(v)
     if v then ENV._ChinonTWW_ShowUI(true) else ENV._ChinonTWW_HideUI() end
 end
-
 ENV._ChinonTWW_UI = function()
     return TwwUI.gui
 end
 
 ENV._ChinonKill = ENV._ChinonKill or {}
 ENV._ChinonKill[PLACE_ID] = function()
-    -- 1) Desliga todas as flags do Config
     for k, v in pairs(Config) do
         if type(v) == "boolean" then Config[k] = false end
     end
-    -- 2) Disconnecta loops
+    RemoveSilentAimHook()
     for _, conn in pairs(Connections) do pcall(function() conn:Disconnect() end) end
     Connections = {}
-    -- 3) Limpa ESP / Drawings / Highlights
     CleanupDrawings()
     CleanupHighlights()
-    -- 4) Restaura Lighting
     ApplyLighting(true)
-    -- 5) Destroi UI do jogo
     if TwwUI.gui then pcall(function() TwwUI.gui:Destroy() end); TwwUI.gui = nil end
-    -- 6) Limpa estado global
     ENV._ChinonTWW_Loaded = nil
     ENV._ChinonTWW_ShowUI = nil
     ENV._ChinonTWW_HideUI = nil
@@ -956,4 +981,4 @@ end
 BuildTwwUI()
 StartLoops()
 
-print("[TWW] Modulo completo carregado e hooks registrados.")
+print("[TWW] Modulo completo carregado (ESP + Aimbot + Silent Aim + Radar + Hooks).")
