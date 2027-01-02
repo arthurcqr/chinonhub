@@ -1,5 +1,5 @@
 -- language: Lua, file: the_wild_west.lua, target: Roblox executores
--- CHINON HUB TWW — Modulo completo: UI reorganizada + ESP + Evento Natal + Silent Aim + Character
+-- CHINON HUB TWW v15.1 — UI reorganizada + Evento Natal + Silent Aim + Character + Menu garantido
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -8,8 +8,9 @@ local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
 local RS = game:GetService("ReplicatedStorage")
 
-local LP = Players.LocalPlayer or Players:WaitForChild("LocalPlayer", 10)
-local playerGui = LP:WaitForChild("PlayerGui", 30)
+-- ===== CORRECAO #5: WaitForChild sem timeout para garantir PlayerGui =====
+local LP = Players.LocalPlayer or Players:WaitForChild("LocalPlayer")
+local playerGui = LP:WaitForChild("PlayerGui")
 if not playerGui then
     warn("[TWW] PlayerGui nao encontrada — abortando")
     return
@@ -75,7 +76,6 @@ local Highlights = {}
 local SilentAimOldInit = nil
 local SilentAimHookActive = false
 local StaminaConn = nil
-local RagdollConn = nil
 local FlingConn = nil
 
 local function Track(conn)
@@ -105,7 +105,7 @@ rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = true
 
 -- ============================================================
--- EVENTO NATAL — deteccao
+-- EVENTO NATAL
 -- ============================================================
 local EVENT_KEYWORDS = {
     Elf = { "elf", "elfo", "elfos", "santa_elf" },
@@ -127,7 +127,6 @@ local function GetEventType(char)
     if MatchesKeywords(n, EVENT_KEYWORDS.Krampus) then return "Krampus" end
     if MatchesKeywords(n, EVENT_KEYWORDS.PolarBear) then return "PolarBear" end
     if MatchesKeywords(n, EVENT_KEYWORDS.Elf) then return "Elf" end
-    -- Tambem checa descendentes diretos (Humanoid/Head podem ter nome do mob)
     for _, d in ipairs(char:GetDescendants()) do
         if d:IsA("Humanoid") or d:IsA("StringValue") then
             if MatchesKeywords(d.Name, EVENT_KEYWORDS.Krampus) then return "Krampus" end
@@ -234,10 +233,7 @@ local function FindSilentAimTarget(origin)
                     end
                 end
                 local d = (Vector2.new(pos.X, pos.Y) - center).Magnitude
-                if d < bestDist then
-                    bestDist = d
-                    bestPart = part
-                end
+                if d < bestDist then bestDist = d; bestPart = part end
             end
         end
     end
@@ -287,7 +283,7 @@ local function RemoveSilentAimHook()
 end
 
 -- ============================================================
--- CHARACTER MODULE (Infinite Stamina, No Ragdoll, Anti-Fling, Semi-God)
+-- CHARACTER MODULE
 -- ============================================================
 local originalWalkSpeed = nil
 local originalHipHeight = nil
@@ -318,9 +314,7 @@ local function ApplyCharacterState()
     end
 
     if Config.NoFallDamage then
-        if char:FindFirstChild("FallDamage") then
-            char.FallDamage:Destroy()
-        end
+        if char:FindFirstChild("FallDamage") then char.FallDamage:Destroy() end
     end
 end
 
@@ -337,7 +331,7 @@ end
 local function InstallCharacterHooks()
     if StaminaConn then return end
     StaminaConn = RunService.Heartbeat:Connect(function()
-        if not (Config.InfiniteStamina or Config.FastRun or Config.NoRagdoll or Config.NoFallDamage or Config.SemiGod) then return end
+        if not (Config.InfiniteStamina or Config.FastRun or Config.NoRagdoll or Config.NoFallDamage or Config.SemiGod or Config.AntiFling) then return end
         pcall(ApplyCharacterState)
         if Config.SemiGod then
             local char = LP.Character
@@ -345,6 +339,18 @@ local function InstallCharacterHooks()
                 local hum = char:FindFirstChildOfClass("Humanoid")
                 if hum and hum.Health > 0 and hum.Health < hum.MaxHealth then
                     hum.Health = hum.MaxHealth
+                end
+            end
+        end
+        if Config.AntiFling then
+            local char = LP.Character
+            if char then
+                local hrp = char:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local v = hrp.AssemblyLinearVelocity
+                    if v.Magnitude > 200 then
+                        hrp.AssemblyLinearVelocity = Vector3.new(0, v.Y, 0)
+                    end
                 end
             end
         end
@@ -456,7 +462,6 @@ local function ProcessESP()
 
     local entities = {}
 
-    -- Players
     if Config.ESP_Players then
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LP then
@@ -471,7 +476,6 @@ local function ProcessESP()
         end
     end
 
-    -- NPCs e Animais (via WORKSPACE_Entities)
     if Config.ESP_NPC or Config.ESP_NPCAI or Config.ESP_Animals then
         if NPCsFolder then
             for _, group in ipairs(NPCsFolder:GetChildren()) do
@@ -511,7 +515,6 @@ local function ProcessESP()
         end
     end
 
-    -- EVENTO NATAL
     if Config.ESP_Event then
         for _, inst in ipairs(Workspace:GetDescendants()) do
             if inst:IsA("Model") and inst ~= LP.Character then
@@ -730,7 +733,7 @@ local function StartLoops()
 end
 
 -- ============================================================
--- UI — REORGANIZADA (2 colunas, categorias limpas)
+-- UI
 -- ============================================================
 local function BuildTwwUI()
     if TwwUI.gui and TwwUI.gui.Parent then TwwUI.gui:Destroy() end
@@ -766,7 +769,6 @@ local function BuildTwwUI()
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragTarget = nil end
     end))
 
-    -- TopBar
     local TopBar = Instance.new("Frame")
     TopBar.Size = UDim2.new(1, 0, 0, 56)
     TopBar.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
@@ -788,7 +790,7 @@ local function BuildTwwUI()
 
     local Sub = Instance.new("TextLabel")
     Sub.Size = UDim2.new(0, 400, 0, 14); Sub.Position = UDim2.new(0, 18, 0, 34)
-    Sub.BackgroundTransparency = 1; Sub.Text = "CHINON HUB · v15"
+    Sub.BackgroundTransparency = 1; Sub.Text = "CHINON HUB · v15.1"
     Sub.TextColor3 = Color3.fromRGB(230, 45, 55); Sub.Font = Enum.Font.GothamBold; Sub.TextSize = 9
     Sub.TextXAlignment = Enum.TextXAlignment.Left; Sub.Parent = TopBar
 
@@ -806,7 +808,6 @@ local function BuildTwwUI()
     KillBtn.AutoButtonColor = false; KillBtn.Parent = TopBar
     Instance.new("UICorner", KillBtn).CornerRadius = UDim.new(0, 7)
 
-    -- Sidebar
     local Sidebar = Instance.new("Frame")
     Sidebar.Size = UDim2.new(0, 136, 1, -56); Sidebar.Position = UDim2.new(0, 0, 0, 56)
     Sidebar.BackgroundColor3 = Color3.fromRGB(14, 14, 17); Sidebar.BorderSizePixel = 0; Sidebar.Parent = Main
@@ -849,7 +850,6 @@ local function BuildTwwUI()
         pages[tab.key] = page
     end
 
-    -- Helpers de layout
     local function MakeSection(parent, title, order)
         local c = Instance.new("Frame")
         c.Size = UDim2.new(1, -16, 0, 40); c.Position = UDim2.new(0, 8, 0, 0)
@@ -957,7 +957,6 @@ local function BuildTwwUI()
 
     local C = Config
 
-    -- ===== PAGINA 1: ESP VISUAL =====
     local visual = pages["VISUAL"]
     local vs, vl = MakeSection(visual, "Elementos de ESP", 1)
     AddSwitch(vl, "Chams (Highlight)", function() return C.ESP_Chams end, function(v) C.ESP_Chams = v end, 1)
@@ -977,7 +976,6 @@ local function BuildTwwUI()
     AddSlider(vl2, "Radar Size", 100, 300, function() return C.RadarSize end, function(v) C.RadarSize = v end, 2)
     AddSlider(vl2, "Radar Range", 100, 800, function() return C.RadarRange end, function(v) C.RadarRange = v end, 3)
 
-    -- ===== PAGINA 2: ENTIDADES =====
     local targets = pages["TARGETS"]
     local ts, tl = MakeSection(targets, "Entidades", 1)
     AddSwitch(tl, "ESP Players", function() return C.ESP_Players end, function(v) C.ESP_Players = v end, 1)
@@ -1005,7 +1003,6 @@ local function BuildTwwUI()
     AddSlider(tl4, "Max Ore Dist", 100, 2000, function() return C.MaxOreDist end, function(v) C.MaxOreDist = v end, 4)
     AddSlider(tl4, "Max Loot Dist", 100, 2000, function() return C.MaxLootDist end, function(v) C.MaxLootDist = v end, 5)
 
-    -- ===== PAGINA 3: AIMBOT =====
     local aim = pages["AIM"]
     local as, al = MakeSection(aim, "Aimbot Geral", 1)
     AddSwitch(al, "Aimbot Enabled", function() return C.AimbotEnabled end, function(v) C.AimbotEnabled = v end, 1)
@@ -1021,7 +1018,6 @@ local function BuildTwwUI()
     AddSwitch(al2, "Target Animals", function() return C.AimbotAnimals end, function(v) C.AimbotAnimals = v end, 3)
     AddSwitch(al2, "Target Evento Natal", function() return C.AimbotEvent end, function(v) C.AimbotEvent = v end, 4)
 
-    -- ===== PAGINA 4: SILENT AIM =====
     local silent = pages["SILENT"]
     local ss, sl = MakeSection(silent, "Silent Aim", 1)
     AddSwitch(sl, "Silent Aim Enabled", function() return C.SilentAim end, function(v)
@@ -1037,7 +1033,6 @@ local function BuildTwwUI()
     AddSwitch(sl2, "Target Animals", function() return C.SilentAimAnimals end, function(v) C.SilentAimAnimals = v end, 3)
     AddSwitch(sl2, "Target Evento Natal", function() return C.SilentAimEvent end, function(v) C.SilentAimEvent = v end, 4)
 
-    -- ===== PAGINA 5: CHARACTER =====
     local charPage = pages["CHAR"]
     local ch1, cl1 = MakeSection(charPage, "Movimento & Stamina", 1)
     AddSwitch(cl1, "Infinite Stamina", function() return C.InfiniteStamina end, function(v) C.InfiniteStamina = v; ApplyCharacterState() end, 1)
@@ -1049,7 +1044,6 @@ local function BuildTwwUI()
     AddSwitch(cl2, "Anti-Fling", function() return C.AntiFling end, function(v) C.AntiFling = v end, 2)
     AddSwitch(cl2, "Semi-God (regen)", function() return C.SemiGod end, function(v) C.SemiGod = v end, 3)
 
-    -- ===== PAGINA 6: MISC =====
     local misc = pages["MISC"]
     local ms, ml = MakeSection(misc, "Ambiente", 1)
     AddSwitch(ml, "Fullbright", function() return C.Fullbright end, function(v) C.Fullbright = v; ApplyLighting(false) end, 1)
@@ -1080,15 +1074,50 @@ local function BuildTwwUI()
 end
 
 -- ============================================================
--- HOOKS PARA O HUB
+-- HOOKS PARA O HUB — CORRECAO #1, #2 e #3
 -- ============================================================
 ENV._ChinonTWW_ShowUI = function(v)
-    if not TwwUI.gui or not TwwUI.gui.Parent then BuildTwwUI() end
-    if TwwUI.gui then TwwUI.gui.Enabled = v and true or false end
+    if not TwwUI.gui or not TwwUI.gui.Parent then
+        pcall(BuildTwwUI)
+    end
+    if TwwUI.gui then
+        TwwUI.gui.Enabled = v and true or false
+        if v then TwwUI.gui.DisplayOrder = 71 end
+    end
 end
-ENV._ChinonTWW_HideUI = function() if TwwUI.gui then TwwUI.gui.Enabled = false end end
-ENV._ChinonTWW_SetVisible = function(v) if v then ENV._ChinonTWW_ShowUI(true) else ENV._ChinonTWW_HideUI() end end
-ENV._ChinonTWW_UI = function() return TwwUI.gui end
+
+ENV._ChinonTWW_HideUI = function()
+    if TwwUI.gui then TwwUI.gui.Enabled = false end
+end
+
+ENV._ChinonTWW_SetVisible = function(v)
+    if v then
+        if not TwwUI.gui or not TwwUI.gui.Parent then
+            pcall(BuildTwwUI)
+        end
+        if TwwUI.gui then TwwUI.gui.Enabled = true end
+    else
+        if TwwUI.gui then TwwUI.gui.Enabled = false end
+    end
+end
+
+ENV._ChinonTWW_UI = function()
+    return TwwUI.gui
+end
+
+-- Hotkey F1 / RightControl — abre/fecha o TWW independente do hub
+Track(UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    if input.KeyCode == Enum.KeyCode.F1 or input.KeyCode == Enum.KeyCode.RightControl then
+        if TwwUI.gui then
+            TwwUI.gui.Enabled = not TwwUI.gui.Enabled
+        else
+            pcall(BuildTwwUI)
+            if TwwUI.gui then TwwUI.gui.Enabled = true end
+        end
+    end
+end))
 
 ENV._ChinonKill = ENV._ChinonKill or {}
 ENV._ChinonKill[PLACE_ID] = function()
@@ -1110,10 +1139,10 @@ ENV._ChinonKill[PLACE_ID] = function()
 end
 
 -- ============================================================
--- INIT
+-- INIT — CORRECAO #4: BuildTwwUI garantido
 -- ============================================================
-BuildTwwUI()
+pcall(BuildTwwUI)
 StartLoops()
 InstallCharacterHooks()
 RefreshOriginalStats()
-print("[TWW] Modulo v15 carregado — UI reorganizada + Evento Natal + Character.")
+print("[TWW] Modulo v15.1 carregado — menu garantido + F1 hotkey.")
