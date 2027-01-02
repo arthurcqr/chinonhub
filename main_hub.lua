@@ -55,13 +55,13 @@ end)
 -- ============================================================
 -- REGISTRY (Principal + Test anterior)
 -- ============================================================
-local CACHE_TAG = "9.1"
+local CACHE_TAG = "15"
 
 local Registry = {
     {
         placeId = 2317712696,
         name    = "The Wild West",
-        tag     = "ESP · AIMBOT · NPC IA · ITENS · RADAR",
+        tag     = "ESP · EVENTO NATAL · AIMBOT · SILENT AIM · CHARACTER · RADAR",
         url     = "https://raw.githubusercontent.com/arthurcqr/chinonhub/refs/heads/main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
         fallbackUrl = "https://cdn.jsdelivr.net/gh/arthurcqr/chinonhub@main/scripts/the_wild_west.lua?v=" .. CACHE_TAG,
     },
